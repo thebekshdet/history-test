@@ -77,6 +77,12 @@ func routes(adminPath string) http.Handler {
 	mux.HandleFunc("POST /api/auth/login", rateLimited(authLimiter, login))
 	mux.HandleFunc("POST /api/auth/logout", logout)
 	mux.HandleFunc("GET /api/me", requireUser(me))
+	mux.HandleFunc("GET /api/me/stats", requireUser(myStats))
+
+	// учебные материалы
+	mux.HandleFunc("GET /api/eras", erasList)
+	mux.HandleFunc("GET /api/eras/{id}", eraDetail)
+	mux.HandleFunc("GET /api/map/events", mapEvents)
 
 	// квизы
 	mux.HandleFunc("POST /api/quiz/start", requireUser(rateLimited(quizLimiter, quizStart)))

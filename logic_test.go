@@ -181,3 +181,36 @@ func TestLimiter(t *testing.T) {
 		t.Error("окно не сдвинулось")
 	}
 }
+
+func TestDayStreaks(t *testing.T) {
+	d := func(s string) time.Time { x, _ := time.Parse("2006-01-02", s); return x }
+	now := d("2026-12-13")
+	cur, best := dayStreaks([]time.Time{d("2026-12-13"), d("2026-12-12"), d("2026-12-11"), d("2026-12-01"), d("2026-11-30")}, now)
+	if cur != 3 || best != 3 {
+		t.Errorf("cur=%d best=%d", cur, best)
+	}
+	cur, _ = dayStreaks([]time.Time{d("2026-12-12")}, now)
+	if cur != 1 {
+		t.Errorf("вчера считается: %d", cur)
+	}
+	cur, best = dayStreaks([]time.Time{d("2026-12-10"), d("2026-12-09")}, now)
+	if cur != 0 || best != 2 {
+		t.Errorf("прервана: cur=%d best=%d", cur, best)
+	}
+}
+
+func TestEras(t *testing.T) {
+	loadData("data")
+	if len(kzStates) < 20 {
+		t.Fatalf("государств %d", len(kzStates))
+	}
+	withEvents := 0
+	for _, s := range kzStates {
+		if len(eventsOf(s)) > 0 {
+			withEvents++
+		}
+	}
+	if withEvents < len(kzStates)/2 {
+		t.Errorf("событий почти нет: %d из %d", withEvents, len(kzStates))
+	}
+}

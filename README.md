@@ -90,7 +90,9 @@ $env:ADMIN_USER="admin"; $env:ADMIN_PASSWORD="придумай-пароль"; $e
 | `logic_test.go` | тесты без базы: `go test ./...` |
 | `datafetch.go` | скачивание набора данных при старте на хостинге |
 | `render.yaml` | настройки хостинга Render |
-| `web/` | страницы стартера |
+| `content.go` | эпохи, карта событий, статистика игрока |
+| `web/index.html`, `web/jady.css`, `web/jady.js` | сайт JADY: вход, тесты, рейтинг, лидеры, эпохи, карта, профиль |
+| `web/order.html`, `web/map.html` | мини-игры стартера (тренировка без очков) |
 
 ## Что сдаём
 

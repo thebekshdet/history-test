@@ -31,10 +31,19 @@ type Event struct {
 }
 
 type State struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	DateLabel string `json:"date_label"`
-	Subject   string `json:"subject"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	NameKK    string   `json:"name_kk"`
+	Start     int      `json:"start"`
+	End       int      `json:"end"`
+	DateLabel string   `json:"date_label"`
+	Type      string   `json:"type"`
+	Subject   string   `json:"subject"`
+	Capitals  []string `json:"capitals"`
+	Lat       float64  `json:"lat"`
+	Lng       float64  `json:"lng"`
+	Topics    []int    `json:"ent_topics"`
+	Ent100    bool     `json:"in_ent_100"`
 }
 
 type Reign struct {
@@ -49,6 +58,9 @@ type Reign struct {
 }
 
 var (
+	kzStates  []State // государства Казахстана: для страницы эпох
+	kzEvents  []Event // все события Казахстана: для эпох и карты
+	allReigns []Reign
 	byID     = map[string]Event{}
 	dated    []Event // события Казахстана с точным годом
 	placed   []Event // события Казахстана с местом для карты
@@ -89,8 +101,15 @@ func loadData(dir string) {
 	for _, s := range states {
 		if s.Subject == "kz" {
 			kzState[s.ID] = true
+			kzStates = append(kzStates, s)
 		}
 	}
+	for _, e := range events {
+		if e.Subject == "kz" {
+			kzEvents = append(kzEvents, e)
+		}
+	}
+	allReigns = reigns
 	for _, r := range reigns {
 		if kzState[r.StateID] {
 			kzReigns = append(kzReigns, r)

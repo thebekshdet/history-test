@@ -1,57 +1,330 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="ru">
-<meta charset="utf-8">
+<head>
+<meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>История: стартер</title>
-<link rel="stylesheet" href="style.css">
-<header><a href="/">История: стартер</a><span id="who"></span></header>
-<main>
-  <h1>История Казахстана: сыграем?</h1>
-  <p class="muted">Две мини-игры по истории. Очки хранит сервер, поэтому таблица одна на всех.</p>
+<title>JADY — история Казахстана, подготовка к ЕНТ</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="jady.css">
+</head>
+<body>
 
-  <h2>Как тебя зовут</h2>
-  <input id="name" type="text" maxlength="24" placeholder="Имя для таблицы лидеров" autocomplete="off">
-
-  <h2>Игры</h2>
-  <div class="stack">
-    <a class="btn card" href="order.html">Что было раньше?<small>Два события. Выбери то, что случилось раньше. 10 очков за верный ответ.</small></a>
-    <a class="btn card" href="map.html">Угадай где<small>Событие без подсказок. Поставь точку на карте. До 100 очков за точность.</small></a>
+<!-- ВХОД -->
+<div class="auth" id="auth" hidden>
+  <div class="auth-card card">
+    <div class="brand" style="padding:0;margin-bottom:22px">
+      <div class="brand-mark">J</div>
+      <div><div class="brand-name">JADY</div><div class="brand-sub">История Казахстана · ЕНТ</div></div>
+    </div>
+    <div class="tabs" id="authTabs">
+      <button class="on" data-mode="login">Вход</button>
+      <button data-mode="register">Регистрация</button>
+    </div>
+    <form id="authForm">
+      <label class="field"><span class="small muted">Логин</span><input id="authUser" autocomplete="username" required minlength="3" maxlength="24"></label>
+      <label class="field"><span class="small muted">Пароль</span><input id="authPass" type="password" autocomplete="current-password" required minlength="8" maxlength="72"></label>
+      <div class="tiny muted" id="authHint" hidden>Логин: 3–24 символа, буквы, цифры, _ . - · Пароль: от 8 символов</div>
+      <div class="err" id="authErr"></div>
+      <button class="btn gold" style="width:100%;justify-content:center" id="authBtn">Войти</button>
+    </form>
   </div>
+</div>
 
-  <h2>Таблица лидеров</h2>
-  <table>
-    <thead><tr><th>Игрок</th><th class="num">Ответов</th><th class="num">Очки</th></tr></thead>
-    <tbody id="board"><tr><td colspan="3" class="muted">Пока пусто</td></tr></tbody>
-  </table>
-</main>
-<script src="app.js"></script>
-<script>
-  const input = document.getElementById('name');
-  input.value = playerName();
-  input.addEventListener('input', () => localStorage.setItem('player.name', input.value.trim()));
+<div class="app" id="app" hidden>
+  <aside class="side">
+    <a href="#home" class="brand">
+      <div class="brand-mark">J</div>
+      <div><div class="brand-name">JADY</div><div class="brand-sub">История Казахстана · ЕНТ</div></div>
+    </a>
+    <nav class="menu">
+      <a href="#home" data-nav="home"><i data-icon="home"></i>Главная</a>
+      <a href="#tests" data-nav="tests"><i data-icon="test"></i>Тесты</a>
+      <a href="#compete" data-nav="compete"><i data-icon="trophy"></i>Соревнование</a>
+      <a href="#eras" data-nav="eras"><i data-icon="book"></i>Эпохи</a>
+      <a href="#map" data-nav="map"><i data-icon="map"></i>Карта</a>
+      <a href="#study3d" data-nav="study3d"><i data-icon="cube"></i>3D</a>
+      <a href="#profile" data-nav="profile"><i data-icon="user"></i>Профиль</a>
+      <a href="#settings" data-nav="settings"><i data-icon="gear"></i>Настройки</a>
+    </nav>
+    <div class="side-foot">
+      <div class="small">Твой ранг</div>
+      <div class="stat-num" id="sideRank">—</div>
+      <div class="tiny muted" id="sideRating"></div>
+    </div>
+  </aside>
 
-  // Игры открываем только с именем.
-  document.querySelectorAll('a.card').forEach((link) => link.addEventListener('click', (event) => {
-    if (!playerName()) { event.preventDefault(); input.focus(); }
-  }));
+  <main>
+    <!-- ГЛАВНАЯ -->
+    <section data-page="home" hidden>
+      <div class="page-head">
+        <div><h1 id="hello">Сәлем!</h1><p class="muted">Один короткий тест в день держит серию.</p></div>
+        <button class="btn gold" data-start="practice">Начать тест</button>
+      </div>
 
-  async function showBoard() {
-    const rows = await getJSON('/api/leaderboard');
-    const body = document.getElementById('board');
-    if (rows.length === 0) return;
-    body.textContent = '';
-    for (const row of rows) {
-      const tr = document.createElement('tr');
-      for (const [value, cls] of [[row.name, ''], [row.answers, 'num'], [row.points, 'num']]) {
-        const td = document.createElement('td');
-        td.textContent = value; // textContent, а не innerHTML: имя игрока не станет кодом страницы
-        td.className = cls;
-        tr.append(td);
-      }
-      body.append(tr);
-    }
-  }
-  showBoard();
-  setInterval(showBoard, 3000); // таблица обновляется сама раз в три секунды
-</script>
+      <div class="hero">
+        <div style="max-width:520px">
+          <span class="tag gold">Ранговый режим</span>
+          <h2 style="margin:12px 0 6px" id="heroRank">—</h2>
+          <p class="muted" id="heroNext"></p>
+          <div class="bar" style="max-width:360px"><i id="heroBar" style="width:0%"></i></div>
+          <div class="row" style="margin-top:18px;flex-wrap:wrap">
+            <button class="btn" data-start="ranked">Ранговый матч</button>
+            <a href="#compete" class="btn ghost">Таблица лидеров</a>
+          </div>
+        </div>
+        <div class="ring" id="heroRing" style="--p:0"><span id="heroRingTxt">0%</span></div>
+      </div>
+
+      <div class="grid g4 section">
+        <div class="card"><div class="muted small">Средний результат</div><div class="stat-num" id="stAvg">—</div><div class="tiny muted">последние 5 тестов</div></div>
+        <div class="card"><div class="muted small">Серия</div><div class="stat-num" id="stStreak">—</div><div class="tiny muted" id="stStreakBest"></div></div>
+        <div class="card"><div class="muted small">Тестов пройдено</div><div class="stat-num" id="stGames">—</div><div class="tiny muted" id="stWeek"></div></div>
+        <div class="card"><div class="muted small">Рейтинг</div><div class="stat-num" id="stRating">—</div><div class="tiny muted" id="stPlace"></div></div>
+      </div>
+
+      <div class="grid g2 section">
+        <div class="card">
+          <h2>Что повторить</h2>
+          <div class="list" id="weakTopics"></div>
+        </div>
+        <div class="card">
+          <h2>Последние тесты</h2>
+          <div class="list" id="recent"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ТЕСТЫ -->
+    <section data-page="tests" hidden>
+      <div class="page-head">
+        <div><h1>Тесты</h1><p class="muted">Вопросы собираются из набора данных хакатона. Ответы проверяет сервер.</p></div>
+      </div>
+      <div class="grid g3">
+        <div class="card cat" data-start="practice">
+          <div class="icon-box"><i data-icon="clock"></i></div>
+          <h3 style="margin:14px 0 6px">Тренировка</h3>
+          <p class="small muted">10 случайных вопросов: даты, хронология, правители, карта. Очки идут в профиль, рейтинг не меняется.</p>
+          <div class="tag" style="margin-top:14px">10 вопросов · ~4 мин</div>
+        </div>
+        <div class="card cat" data-start="ranked">
+          <div class="icon-box"><i data-icon="trophy"></i></div>
+          <h3 style="margin:14px 0 6px">Ранговый матч</h3>
+          <p class="small muted">Те же 10 вопросов, но на рейтинг. Матч нельзя перезапустить, уход со вкладки — предупреждение.</p>
+          <div class="tag gold" style="margin-top:14px">меняет рейтинг</div>
+        </div>
+        <a class="card cat" href="#eras">
+          <div class="icon-box"><i data-icon="book"></i></div>
+          <h3 style="margin:14px 0 6px">Повторить по эпохам</h3>
+          <p class="small muted">Государства, правители и события по порядку — перед тестом.</p>
+          <div class="tag" style="margin-top:14px" id="erasCount">эпохи</div>
+        </a>
+      </div>
+      <div class="card section">
+        <h2>Как начисляются очки</h2>
+        <div class="grid g4" style="gap:12px">
+          <div><div class="stat-num" style="font-size:22px">100</div><div class="tiny muted">за верный ответ</div></div>
+          <div><div class="stat-num" style="font-size:22px">+50</div><div class="tiny muted">максимум за скорость</div></div>
+          <div><div class="stat-num" style="font-size:22px">+50</div><div class="tiny muted">максимум за серию верных</div></div>
+          <div><div class="stat-num" style="font-size:22px">300 км</div><div class="tiny muted">точность на карте для зачёта</div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- КВИЗ -->
+    <section data-page="quiz" hidden>
+      <div class="page-head">
+        <div><h1 id="qTitle">Тест</h1><p class="muted" id="qSub"></p></div>
+        <span class="tag gold" id="qScore">0 очков</span>
+      </div>
+      <div class="q-wrap" id="qBox">
+        <div class="card">
+          <div class="row between small muted"><span id="qMeta"></span><span id="qType"></span></div>
+          <h3 id="qText" class="q-text"></h3>
+          <div class="tiny muted" id="qHint"></div>
+          <div id="qOpts"></div>
+          <div id="qMapWrap" hidden><div id="qMap" class="qmap"></div><div class="tiny muted" style="margin-top:8px">Нажми на карту, чтобы поставить точку.</div></div>
+          <div id="qFeedback" class="feedback" hidden></div>
+          <div class="row between" style="margin-top:22px">
+            <span class="small muted" id="qStreak"></span>
+            <div class="row">
+              <button class="btn gold" id="qSubmit" hidden>Ответить</button>
+              <button class="btn" id="qNext" hidden>Дальше</button>
+            </div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="muted small">Осталось времени</div>
+          <div class="stat-num" id="qTimer">—</div>
+          <div class="bar"><i id="qTimerBar" style="width:100%"></i></div>
+          <div class="small muted" style="margin-top:18px">Вопросы</div>
+          <div class="dots" id="qDots"></div>
+          <p class="tiny muted" style="margin-top:16px" id="qRule"></p>
+        </div>
+      </div>
+      <div id="qResult" hidden></div>
+    </section>
+
+    <!-- СОРЕВНОВАНИЕ -->
+    <section data-page="compete" hidden>
+      <div class="page-head">
+        <div><h1>Соревнование</h1><p class="muted">Ранговые матчи и общая таблица лидеров.</p></div>
+        <div class="tag gold" id="cmpRating"></div>
+      </div>
+      <div class="tabs" data-tabs="compete">
+        <button class="on" data-tab="ranked">Ранговый режим</button>
+        <button data-tab="lb">Таблица лидеров</button>
+        <button data-tab="duel">Дуэли</button>
+      </div>
+
+      <div data-panel="ranked">
+        <div class="grid g2">
+          <div class="card">
+            <span class="tag gold">10 вопросов · на рейтинг</span>
+            <h2 style="margin:12px 0 6px" id="cmpRankName">—</h2>
+            <p class="muted" id="cmpNeed"></p>
+            <div class="grid g3" style="margin:20px 0;gap:10px">
+              <div><div class="tiny muted">Матчей</div><div class="stat-num" style="font-size:22px" id="cmpGames">0</div></div>
+              <div><div class="tiny muted">Побед</div><div class="stat-num" style="font-size:22px" id="cmpWins">0</div></div>
+              <div><div class="tiny muted">Место</div><div class="stat-num" style="font-size:22px" id="cmpPlace">—</div></div>
+            </div>
+            <button class="btn gold" data-start="ranked">Начать матч</button>
+          </div>
+          <div class="card">
+            <h2>Ранги</h2>
+            <div class="list" id="rankLadder"></div>
+          </div>
+        </div>
+        <div class="note">Честная игра: вопросы и время на сервере, ответ на каждый вопрос принимается один раз. Слишком быстрые ответы не засчитываются, а подозрительные матчи проверяет администратор.</div>
+      </div>
+
+      <div data-panel="lb" hidden>
+        <div class="card">
+          <div class="row between" style="margin-bottom:6px;flex-wrap:wrap;gap:10px">
+            <h2 style="margin:0">Таблица лидеров</h2>
+            <select id="lbBy"><option value="rating">Рейтинг</option><option value="points">Очки за всё время</option><option value="week">Очки за неделю</option></select>
+          </div>
+          <div class="list" id="lbList"></div>
+          <div id="lbMe"></div>
+        </div>
+      </div>
+
+      <div data-panel="duel" hidden>
+        <div class="placeholder" style="min-height:260px">
+          <div>
+            <div class="badge">СКОРО</div>
+            <h2>Дуэли 1 на 1</h2>
+            <p class="muted" style="max-width:460px;margin:0 auto">Два игрока, одни и те же вопросы, побеждает тот, кто ответит верно и быстрее. В разработке.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ЭПОХИ -->
+    <section data-page="eras" hidden>
+      <div class="page-head">
+        <div><h1>Эпохи</h1><p class="muted">Государства на территории Казахстана — от саков до наших дней.</p></div>
+      </div>
+      <div class="chips" id="eraChips"></div>
+      <div class="grid g3" id="eraGrid"></div>
+    </section>
+
+    <!-- ОДНА ЭПОХА -->
+    <section data-page="era" hidden>
+      <a href="#eras" class="small muted">← Все эпохи</a>
+      <div class="page-head" style="margin-top:12px">
+        <div><h1 id="eraName"></h1><p class="muted" id="eraMeta"></p></div>
+        <button class="btn gold" data-start="practice">Проверить себя</button>
+      </div>
+      <div class="grid g2">
+        <div class="card"><h2>События</h2><div class="timeline" id="eraEvents"></div></div>
+        <div class="card"><h2>Правители</h2><div class="list" id="eraRulers"></div></div>
+      </div>
+    </section>
+
+    <!-- КАРТА -->
+    <section data-page="map" hidden>
+      <div class="page-head">
+        <div><h1>Историческая карта</h1><p class="muted">События истории Казахстана на карте. Нажми на точку, чтобы прочитать.</p></div>
+      </div>
+      <div class="chips" id="mapChips"></div>
+      <div id="map-root" class="bigmap"></div>
+      <p class="tiny muted" style="margin-top:10px" id="mapCount"></p>
+    </section>
+
+    <!-- 3D -->
+    <section data-page="study3d" hidden>
+      <div class="page-head">
+        <div><h1>3D-изучение</h1><p class="muted">Артефакты, памятники и реконструкции в 3D.</p></div>
+      </div>
+      <div class="placeholder" id="viewer-3d-root">
+        <div>
+          <div class="badge">СКОРО</div>
+          <h2>Модуль 3D-просмотра</h2>
+          <p class="muted" style="max-width:460px;margin:0 auto">Здесь будут 3D-модели: Золотой человек, мавзолей Ходжи Ахмеда Ясави, балбалы.</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ПРОФИЛЬ -->
+    <section data-page="profile" hidden>
+      <div class="card row" style="gap:20px;flex-wrap:wrap">
+        <div class="avatar lg" id="pAvatar">?</div>
+        <div style="flex:1;min-width:200px">
+          <h1 style="font-size:26px" id="pName"></h1>
+          <p class="muted" id="pMeta"></p>
+        </div>
+        <a href="#settings" class="btn ghost">Настройки</a>
+      </div>
+
+      <div class="grid g4 section">
+        <div class="card"><div class="muted small">Рейтинг</div><div class="stat-num" id="pRating">—</div></div>
+        <div class="card"><div class="muted small">Победы в ранговых</div><div class="stat-num" id="pWins">—</div></div>
+        <div class="card"><div class="muted small">Лучшая серия ответов</div><div class="stat-num" id="pStreak">—</div></div>
+        <div class="card"><div class="muted small">Очки</div><div class="stat-num" id="pPoints">—</div></div>
+      </div>
+
+      <div class="grid g2 section">
+        <div class="card">
+          <h2>Точность по типам вопросов</h2>
+          <div id="pByType"></div>
+        </div>
+        <div class="card">
+          <h2>Достижения <span class="tiny muted" id="pAchCount"></span></h2>
+          <div class="grid g3" style="gap:10px" id="achList"></div>
+        </div>
+      </div>
+      <div class="card section">
+        <h2>История тестов</h2>
+        <div class="list" id="pHistory"></div>
+      </div>
+    </section>
+
+    <!-- НАСТРОЙКИ -->
+    <section data-page="settings" hidden>
+      <div class="page-head"><div><h1>Настройки</h1></div></div>
+      <div class="grid" style="max-width:680px">
+        <div class="card">
+          <h2>Аккаунт</h2>
+          <div class="list">
+            <div class="set-row"><div><div>Логин</div><div class="tiny muted" id="sUser"></div></div></div>
+            <div class="set-row"><div><div>Роль</div><div class="tiny muted" id="sRole"></div></div></div>
+          </div>
+        </div>
+        <div class="card">
+          <h2>Тесты</h2>
+          <div class="list">
+            <div class="set-row"><div>Показывать таймер</div><button class="toggle" data-pref="timer" aria-label="Показывать таймер"></button></div>
+            <div class="set-row"><div>Звук при ответе</div><button class="toggle" data-pref="sound" aria-label="Звук при ответе"></button></div>
+          </div>
+        </div>
+        <div class="row"><button class="btn ghost" id="logout">Выйти</button></div>
+      </div>
+    </section>
+  </main>
+</div>
+<div class="toast" id="toast"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="jady.js"></script>
+</body>
 </html>
