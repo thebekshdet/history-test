@@ -1,321 +1,41 @@
-// Стартер хакатона: один сервер, две мини-игры по истории и таблица лидеров.
+// Сервер хакатона по истории Казахстана.
 //
 // Что где лежит:
-//   - вопросы берутся из data/events.json , сервер читает файл при запуске;
-//   - игроки и очки лежат в PostgreSQL, поэтому переживают перезапуск сервера;
-//   - страницы игр лежат в папке web, сервер отдаёт их как обычные файлы.
+//   - main.go         — запуск, загрузка данных, маршруты;
+//   - db.go           — таблицы PostgreSQL;
+//   - auth.go         — аккаунты, сессии, роли, ограничение частоты запросов;
+//   - questions.go    — генерация вопросов из data/*.json;
+//   - quiz.go         — квизы (тренировка и ранговый режим), начисление очков, античит;
+//   - rating.go       — рейтинг и ранги;
+//   - achievements.go — достижения;
+//   - leaderboard.go  — таблицы лидеров;
+//   - admin.go        — скрытая админ-панель;
+//   - practice.go     — старые мини-игры стартера (без очков).
 package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"log"
-	"math"
-	"math/rand"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// адрес базы: пользователь:пароль@компьютер:порт/имя_базы
-// Если у тебя другой пароль или пользователь, поменяй строку
-// или задай переменную окружения DATABASE_URL.
 const defaultDBURL = "postgres://postgres:postgres@localhost:5432/history"
 
-var db *pgxpool.Pool // соединения с базой, общие для всех запросов
-
-// Event — одно событие из набора данных. Справа имена полей в JSON.
-type Event struct {
-	ID        string  `json:"id"`
-	Year      int     `json:"year"` // годы до нашей эры отрицательные: -530
-	Start     int     `json:"start"`
-	End       int     `json:"end"`
-	DateLabel string  `json:"date_label"`
-	Title     string  `json:"title"`
-	Text      string  `json:"text"`
-	Kind      string  `json:"kind"`
-	Subject   string  `json:"subject"` // kz — история Казахстана, world — всемирная
-	Place     string  `json:"place"`
-	Lat       float64 `json:"lat"`
-	Lng       float64 `json:"lng"`
-}
-
-var byID = map[string]Event{} // все события по id
-var dated []Event             // события Казахстана с точным годом: для игры «Что было раньше»
-var placed []Event            // битвы, походы, находки с известным местом: для игры «Угадай где»
-
-// loadEvents читает data/events.json и раскладывает события по спискам.
-func loadEvents() {
-	raw, err := os.ReadFile("data/events.json")
-	if err != nil {
-		log.Fatal("не нашёл data/events.json. Запускай сервер из папки history-starter. Если папка data пустая, скачай history-data.zip со страницы хакатона и распакуй туда: ", err)
-	}
-	var all []Event
-	if err := json.Unmarshal(raw, &all); err != nil {
-		log.Fatal("не смог прочитать data/events.json: ", err)
-	}
-	for _, e := range all {
-		byID[e.ID] = e
-		if e.Subject != "kz" {
-			continue
-		}
-		if e.Start == e.End {
-			dated = append(dated, e)
-		}
-		// Законы и указы на карте угадывать скучно: почти все приняты в столице.
-		// Ещё часть событий убрана поштучно: список и причины в mapskip.go.
-		if e.Place != "" && e.Kind != "Государство" && !notOnMap[e.ID] {
-			placed = append(placed, e)
-		}
-	}
-	log.Printf("событий в наборе: %d, с точным годом: %d, с местом: %d", len(all), len(dated), len(placed))
-}
-
-// ---------- игра 1: «Что было раньше?» ----------
-
-// Card — то, что видит игрок до ответа. Года здесь нет нарочно:
-// всё, что сервер отправил, игрок может прочитать во вкладке Network.
-type Card struct {
-	ID    string `json:"id"`
-	Title string `json:"title"`
-}
-
-// GET /api/order/question — два события, между которыми не меньше 20 лет
-func orderQuestion(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "вопрос берут методом GET", http.StatusMethodNotAllowed) // 405
-		return
-	}
-	a := dated[rand.Intn(len(dated))]
-	b := dated[rand.Intn(len(dated))]
-	for abs(a.Year-b.Year) < 20 {
-		b = dated[rand.Intn(len(dated))]
-	}
-	writeJSON(w, http.StatusOK, map[string]Card{
-		"a": {ID: a.ID, Title: a.Title},
-		"b": {ID: b.ID, Title: b.Title},
-	})
-}
-
-// POST /api/order/answer — игрок выбрал событие, которое считает более ранним
-func orderAnswer(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "ответ отправляют методом POST", http.StatusMethodNotAllowed) // 405
-		return
-	}
-	var in struct {
-		Player string `json:"player"`
-		A      string `json:"a"`
-		B      string `json:"b"`
-		Pick   string `json:"pick"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		http.Error(w, "в теле запроса должен быть JSON", http.StatusBadRequest) // 400
-		return
-	}
-	in.Player = cleanName(in.Player)
-	a, okA := byID[in.A]
-	b, okB := byID[in.B]
-	if in.Player == "" || !okA || !okB || (in.Pick != in.A && in.Pick != in.B) {
-		http.Error(w, "нужны player, a, b и pick (id одного из двух событий)", http.StatusBadRequest) // 400
-		return
-	}
-
-	earlier := a
-	if b.Year < a.Year {
-		earlier = b
-	}
-	correct := in.Pick == earlier.ID
-	points := 0
-	if correct {
-		points = 10
-	}
-
-	total, err := saveAnswer(r.Context(), in.Player, "order", in.A+"+"+in.B, correct, points)
-	if err != nil {
-		log.Println("ошибка базы:", err)
-		http.Error(w, "ошибка сервера", http.StatusInternalServerError) // 500
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"correct": correct,
-		"points":  points,
-		"total":   total,
-		"a":       map[string]string{"title": a.Title, "date": a.DateLabel, "text": a.Text},
-		"b":       map[string]string{"title": b.Title, "date": b.DateLabel, "text": b.Text},
-	})
-}
-
-// ---------- игра 2: «Угадай где» ----------
-
-// GET /api/map/question — событие без координат: где оно было, игрок покажет на карте
-func mapQuestion(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "вопрос берут методом GET", http.StatusMethodNotAllowed) // 405
-		return
-	}
-	e := placed[rand.Intn(len(placed))]
-	writeJSON(w, http.StatusOK, map[string]string{"id": e.ID, "title": e.Title, "date": e.DateLabel})
-}
-
-// POST /api/map/answer — игрок поставил точку; чем ближе к месту события, тем больше очков
-func mapAnswer(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "ответ отправляют методом POST", http.StatusMethodNotAllowed) // 405
-		return
-	}
-	var in struct {
-		Player string  `json:"player"`
-		ID     string  `json:"id"`
-		Lat    float64 `json:"lat"`
-		Lng    float64 `json:"lng"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
-		http.Error(w, "в теле запроса должен быть JSON", http.StatusBadRequest) // 400
-		return
-	}
-	in.Player = cleanName(in.Player)
-	e, ok := byID[in.ID]
-	if in.Player == "" || !ok {
-		http.Error(w, "нужны player, id события, lat и lng", http.StatusBadRequest) // 400
-		return
-	}
-
-	km := distanceKm(in.Lat, in.Lng, e.Lat, e.Lng)
-	points := 100 - int(km/20) // промах на 20 км стоит одно очко
-	if points < 0 {
-		points = 0
-	}
-
-	total, err := saveAnswer(r.Context(), in.Player, "map", e.ID, points >= 75, points)
-	if err != nil {
-		log.Println("ошибка базы:", err)
-		http.Error(w, "ошибка сервера", http.StatusInternalServerError) // 500
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"km":     int(km),
-		"points": points,
-		"total":  total,
-		"lat":    e.Lat,
-		"lng":    e.Lng,
-		"place":  e.Place,
-		"text":   e.Text,
-	})
-}
-
-// ---------- очки и таблица лидеров ----------
-
-// saveAnswer начисляет очки игроку и записывает ответ в журнал.
-// Возвращает, сколько очков у игрока стало всего.
-func saveAnswer(ctx context.Context, player, game, question string, correct bool, points int) (int, error) {
-	// Одна команда: если игрока ещё нет, создать, иначе прибавить очки.
-	// Проверка «есть ли игрок» и изменение не разделены, поэтому два
-	// одновременных ответа не потеряют очки друг друга.
-	var total int
-	err := db.QueryRow(ctx,
-		`INSERT INTO players (name, points, answers) VALUES ($1, $2, 1)
-		 ON CONFLICT (name) DO UPDATE
-		 SET points = players.points + $2, answers = players.answers + 1
-		 RETURNING points`, player, points).Scan(&total)
-	if err != nil {
-		return 0, err
-	}
-	_, err = db.Exec(ctx,
-		`INSERT INTO answers (player, game, question, correct, points) VALUES ($1, $2, $3, $4, $5)`,
-		player, game, question, correct, points)
-	return total, err
-}
-
-// GET /api/leaderboard — двадцать лучших игроков
-func leaderboard(w http.ResponseWriter, r *http.Request) {
-	rows, err := db.Query(r.Context(),
-		`SELECT name, points, answers FROM players ORDER BY points DESC, name LIMIT 20`)
-	if err != nil {
-		log.Println("ошибка базы:", err)
-		http.Error(w, "ошибка сервера", http.StatusInternalServerError) // 500
-		return
-	}
-	defer rows.Close()
-
-	type Row struct {
-		Name    string `json:"name"`
-		Points  int    `json:"points"`
-		Answers int    `json:"answers"`
-	}
-	list := []Row{}
-	for rows.Next() {
-		var p Row
-		rows.Scan(&p.Name, &p.Points, &p.Answers)
-		list = append(list, p)
-	}
-	writeJSON(w, http.StatusOK, list)
-}
-
-// ---------- помощники ----------
-
-func writeJSON(w http.ResponseWriter, code int, v any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(code)
-	json.NewEncoder(w).Encode(v)
-}
-
-// cleanName убирает пробелы по краям и обрезает слишком длинное имя.
-func cleanName(s string) string {
-	name := []rune(strings.TrimSpace(s))
-	if len(name) > 24 {
-		name = name[:24]
-	}
-	return string(name)
-}
-
-func abs(n int) int {
-	if n < 0 {
-		return -n
-	}
-	return n
-}
-
-// distanceKm считает расстояние между двумя точками на Земле (формула гаверсинусов).
-func distanceKm(lat1, lng1, lat2, lng2 float64) float64 {
-	const earthRadiusKm = 6371
-	rad := func(deg float64) float64 { return deg * math.Pi / 180 }
-	dLat := rad(lat2 - lat1)
-	dLng := rad(lng2 - lng1)
-	h := math.Sin(dLat/2)*math.Sin(dLat/2) +
-		math.Cos(rad(lat1))*math.Cos(rad(lat2))*math.Sin(dLng/2)*math.Sin(dLng/2)
-	return 2 * earthRadiusKm * math.Asin(math.Sqrt(h))
-}
-
-// createTables создаёт таблицы, если их ещё нет.
-func createTables(ctx context.Context) error {
-	_, err := db.Exec(ctx, `
-		CREATE TABLE IF NOT EXISTS players (
-			name    TEXT PRIMARY KEY,
-			points  INT NOT NULL DEFAULT 0 CHECK (points >= 0),
-			answers INT NOT NULL DEFAULT 0
-		);
-		CREATE TABLE IF NOT EXISTS answers (
-			id         SERIAL PRIMARY KEY,
-			player     TEXT NOT NULL,
-			game       TEXT NOT NULL,
-			question   TEXT NOT NULL,
-			correct    BOOLEAN NOT NULL,
-			points     INT NOT NULL,
-			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
-		);`)
-	return err
-}
+var db *pgxpool.Pool
 
 func main() {
-	loadEvents()
+	loadData("data")
 
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		dbURL = defaultDBURL
-	}
+	dbURL := envOr("DATABASE_URL", defaultDBURL)
 	ctx := context.Background()
 	var err error
 	db, err = pgxpool.New(ctx, dbURL)
@@ -328,18 +48,144 @@ func main() {
 	if err = createTables(ctx); err != nil {
 		log.Fatal("не получилось создать таблицы: ", err)
 	}
-
-	http.HandleFunc("/api/order/question", orderQuestion)
-	http.HandleFunc("/api/order/answer", orderAnswer)
-	http.HandleFunc("/api/map/question", mapQuestion)
-	http.HandleFunc("/api/map/answer", mapAnswer)
-	http.HandleFunc("/api/leaderboard", leaderboard)
-	http.Handle("/", http.FileServer(http.Dir("web"))) // всё остальное — файлы из папки web
-
-	port := os.Getenv("PORT") // если порт 8080 занят, запусти с другим: PORT=8090
-	if port == "" {
-		port = "8080"
+	if err = seedAdmin(ctx); err != nil {
+		log.Fatal("не получилось создать админа: ", err)
 	}
-	log.Println("Сервер слушает http://localhost:" + port)
-	log.Fatal(http.ListenAndServe(":"+port, nil))
+
+	adminPath := os.Getenv("ADMIN_PATH")
+	if adminPath == "" {
+		b := make([]byte, 6)
+		rand.Read(b)
+		adminPath = "/panel-" + hex.EncodeToString(b)
+		log.Println("ADMIN_PATH не задан, адрес админки на этот запуск:", adminPath)
+	}
+	if !strings.HasPrefix(adminPath, "/") {
+		adminPath = "/" + adminPath
+	}
+
+	go cleanupLoop()
+
+	log.Fatal(http.ListenAndServe(":"+envOr("PORT", "8080"), routes(adminPath)))
+}
+
+func routes(adminPath string) http.Handler {
+	mux := http.NewServeMux()
+
+	// аккаунты
+	mux.HandleFunc("POST /api/auth/register", rateLimited(authLimiter, register))
+	mux.HandleFunc("POST /api/auth/login", rateLimited(authLimiter, login))
+	mux.HandleFunc("POST /api/auth/logout", logout)
+	mux.HandleFunc("GET /api/me", requireUser(me))
+
+	// квизы
+	mux.HandleFunc("POST /api/quiz/start", requireUser(rateLimited(quizLimiter, quizStart)))
+	mux.HandleFunc("GET /api/quiz/{id}/question", requireUser(quizQuestion))
+	mux.HandleFunc("POST /api/quiz/{id}/answer", requireUser(rateLimited(quizLimiter, quizAnswer)))
+	mux.HandleFunc("POST /api/quiz/{id}/focus-lost", requireUser(quizFocusLost))
+	mux.HandleFunc("GET /api/quiz/{id}/result", requireUser(quizResultHandler))
+	mux.HandleFunc("GET /api/quiz/history", requireUser(quizHistory))
+
+	// рейтинг, достижения, лидеры
+	mux.HandleFunc("GET /api/ranks", ranksList)
+	mux.HandleFunc("GET /api/achievements", optionalUser(achievementsList))
+	mux.HandleFunc("GET /api/leaderboard", optionalUser(leaderboard))
+
+	// тренировка стартера (без очков)
+	mux.HandleFunc("GET /api/order/question", orderQuestion)
+	mux.HandleFunc("POST /api/order/answer", orderAnswer)
+	mux.HandleFunc("GET /api/map/question", mapQuestion)
+	mux.HandleFunc("POST /api/map/answer", mapAnswer)
+
+	// скрытая админка: страница по секретному адресу, API отвечает 404 всем, кроме админов
+	mux.HandleFunc("GET "+adminPath, serveAdminPage)
+	mux.HandleFunc("GET /api/admin/stats", requireAdmin(adminStats))
+	mux.HandleFunc("GET /api/admin/users", requireAdmin(adminUsers))
+	mux.HandleFunc("POST /api/admin/users/{id}/ban", requireAdmin(adminBan))
+	mux.HandleFunc("POST /api/admin/users/{id}/role", requireAdmin(adminRole))
+	mux.HandleFunc("POST /api/admin/users/{id}/reset-rating", requireAdmin(adminResetRating))
+	mux.HandleFunc("GET /api/admin/flags", requireAdmin(adminFlags))
+	mux.HandleFunc("POST /api/admin/flags/{id}/resolve", requireAdmin(adminResolveFlag))
+	mux.HandleFunc("GET /api/admin/quizzes", requireAdmin(adminQuizzes))
+	mux.HandleFunc("GET /api/admin/log", requireAdmin(adminLog))
+
+	mux.Handle("/", http.FileServer(http.Dir("web")))
+	return securityHeaders(csrfGuard(mux))
+}
+
+// cleanupLoop раз в минуту закрывает брошенные квизы и удаляет старые сессии.
+func cleanupLoop() {
+	for {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if err := abandonStaleQuizzes(ctx); err != nil {
+			log.Println("уборка квизов:", err)
+		}
+		db.Exec(ctx, `DELETE FROM sessions WHERE expires_at < now()`)
+		cancel()
+		time.Sleep(time.Minute)
+	}
+}
+
+// ---------- помощники ----------
+
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+// apiError — ошибка в JSON: {"error": "..."}; фронту проще показать её пользователю.
+func apiError(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+func serverError(w http.ResponseWriter, err error) {
+	log.Println("ошибка сервера:", err)
+	apiError(w, http.StatusInternalServerError, "ошибка сервера")
+}
+
+func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		apiError(w, http.StatusBadRequest, "в теле запроса должен быть JSON")
+		return false
+	}
+	return true
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "same-origin")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// csrfGuard: изменяющие запросы принимаются только с JSON. Обычная HTML-форма
+// с чужого сайта не может выставить Content-Type: application/json без CORS,
+// поэтому чужая страница не сделает действие от имени вошедшего игрока.
+func csrfGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/") {
+			if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+				apiError(w, http.StatusUnsupportedMediaType, "нужен Content-Type: application/json")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func envInt(key string, def int) int {
+	if n, err := strconv.Atoi(os.Getenv(key)); err == nil && n > 0 {
+		return n
+	}
+	return def
 }

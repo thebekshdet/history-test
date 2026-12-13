@@ -1,0 +1,623 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"sort"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Античит: правила в одном месте.
+const (
+	practiceQuestions = 10
+	minAnswerMs       = 350  // быстрее человек не прочитает вопрос: ответ не засчитан, флаг
+	graceMs           = 2000 // запас на сеть сверх лимита вопроса
+	focusLostLimit    = 3    // столько уходов со вкладки в ранговом — матч проигран
+	suspectMedianMs   = 1500 // почти всё верно и медиана быстрее — на проверку админу
+	suspectCorrect    = 8
+)
+
+// quizRow — квиз, как он лежит в базе.
+type quizRow struct {
+	ID, Mode, Status          string
+	UserID                    int64
+	Questions                 []Question
+	Current                   int
+	ElapsedMs                 *int // сколько прошло с показа текущего вопроса; nil — ещё не показан
+	Correct, Score, Streak    int
+	MaxStreak, FocusLost      int
+	BestMapKm                 *int
+	RatingBefore, RatingAfter *int
+	Flagged                   bool
+}
+
+const quizCols = `id, mode, status, user_id, questions, current,
+	(EXTRACT(EPOCH FROM now() - sent_at) * 1000)::int,
+	correct, score, streak, max_streak, focus_lost, best_map_km, rating_before, rating_after, flagged`
+
+func scanQuiz(row pgx.Row) (*quizRow, error) {
+	q := &quizRow{}
+	var raw []byte
+	err := row.Scan(&q.ID, &q.Mode, &q.Status, &q.UserID, &raw, &q.Current, &q.ElapsedMs,
+		&q.Correct, &q.Score, &q.Streak, &q.MaxStreak, &q.FocusLost, &q.BestMapKm,
+		&q.RatingBefore, &q.RatingAfter, &q.Flagged)
+	if err != nil {
+		return nil, err
+	}
+	return q, json.Unmarshal(raw, &q.Questions)
+}
+
+// lockQuiz берёт квиз игрока с блокировкой строки: два одновременных ответа
+// на один вопрос обработаются по очереди, второй получит отказ.
+func lockQuiz(ctx context.Context, tx pgx.Tx, id string, userID int64) (*quizRow, error) {
+	return scanQuiz(tx.QueryRow(ctx, `SELECT `+quizCols+` FROM quizzes WHERE id = $1 AND user_id = $2 FOR UPDATE`, id, userID))
+}
+
+func newQuizID() string {
+	b := make([]byte, 16)
+	rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// ---------- старт ----------
+
+// POST /api/quiz/start {mode: "practice" | "ranked"}
+// Ранговый матч у игрока один: если он не закончен, сервер вернёт его же.
+// Так нельзя перезапускать матч, пока не выпадут удобные вопросы.
+func quizStart(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	var in struct {
+		Mode string `json:"mode"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	if in.Mode != "practice" && in.Mode != "ranked" {
+		apiError(w, http.StatusBadRequest, "mode: practice или ranked")
+		return
+	}
+	ctx := r.Context()
+	if err := abandonStaleQuizzes(ctx); err != nil {
+		serverError(w, err)
+		return
+	}
+
+	if in.Mode == "ranked" {
+		var id string
+		var current int
+		err := db.QueryRow(ctx, `SELECT id, current FROM quizzes WHERE user_id = $1 AND mode = 'ranked' AND status = 'active'`, u.ID).Scan(&id, &current)
+		if err == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"id": id, "mode": "ranked", "total": rankedQuestions, "resumed": true, "current": current})
+			return
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			serverError(w, err)
+			return
+		}
+	} else {
+		// незаконченные тренировки закрываем: очки за уже данные ответы сохранятся
+		if err := abandonWhere(ctx, `user_id = $1 AND mode = 'practice' AND status = 'active'`, u.ID); err != nil {
+			serverError(w, err)
+			return
+		}
+	}
+
+	n := practiceQuestions
+	if in.Mode == "ranked" {
+		n = rankedQuestions
+	}
+	qs := buildQuiz(n)
+	raw, _ := json.Marshal(qs)
+	id := newQuizID()
+	var ratingBefore *int
+	if in.Mode == "ranked" {
+		ratingBefore = &u.Rating
+	}
+	_, err := db.Exec(ctx, `INSERT INTO quizzes (id, user_id, mode, questions, rating_before) VALUES ($1, $2, $3, $4, $5)`,
+		id, u.ID, in.Mode, raw, ratingBefore)
+	if err != nil {
+		// одновременный второй старт рангового упрётся в уникальный индекс
+		apiError(w, http.StatusConflict, "ранговый матч уже идёт, обнови страницу")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"id": id, "mode": in.Mode, "total": len(qs), "resumed": false, "current": 0})
+}
+
+// ---------- вопрос ----------
+
+// GET /api/quiz/{id}/question — текущий вопрос без ответа.
+// Таймер стартует при первом показе и не сбрасывается при повторном запросе.
+// Если время вышло, вопрос засчитывается как неверный и выдаётся следующий.
+func quizQuestion(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	ctx := r.Context()
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+
+	q, err := lockQuiz(ctx, tx, r.PathValue("id"), u.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		apiError(w, http.StatusNotFound, "квиз не найден")
+		return
+	}
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	var timedOut []map[string]any
+	for q.Status == "active" && q.ElapsedMs != nil && *q.ElapsedMs > q.Questions[q.Current].Limit*1000+graceMs {
+		res, err := applyAnswer(ctx, tx, q, answerIn{Index: q.Current}, *q.ElapsedMs)
+		if err != nil {
+			serverError(w, err)
+			return
+		}
+		timedOut = append(timedOut, res)
+		if q, err = lockQuiz(ctx, tx, q.ID, u.ID); err != nil {
+			serverError(w, err)
+			return
+		}
+	}
+	if q.Status != "active" {
+		if err := tx.Commit(ctx); err != nil {
+			serverError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"finished": true, "timed_out": timedOut})
+		return
+	}
+	elapsed := 0
+	if q.ElapsedMs == nil {
+		if _, err := tx.Exec(ctx, `UPDATE quizzes SET sent_at = now() WHERE id = $1`, q.ID); err != nil {
+			serverError(w, err)
+			return
+		}
+	} else {
+		elapsed = *q.ElapsedMs
+	}
+	if err := tx.Commit(ctx); err != nil {
+		serverError(w, err)
+		return
+	}
+	cur := q.Questions[q.Current]
+	remaining := max(cur.Limit*1000-elapsed, 0)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"finished":     false,
+		"question":     cur.Public(q.Current, len(q.Questions)),
+		"remaining_ms": remaining,
+		"score":        q.Score,
+		"streak":       q.Streak,
+		"timed_out":    timedOut,
+	})
+}
+
+// ---------- ответ ----------
+
+type answerIn struct {
+	Index    int      `json:"index"`
+	OptionID string   `json:"option_id"`
+	Lat      *float64 `json:"lat"`
+	Lng      *float64 `json:"lng"`
+}
+
+// POST /api/quiz/{id}/answer {index, option_id} или {index, lat, lng}
+func quizAnswer(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	var in answerIn
+	if !readJSON(w, r, &in) {
+		return
+	}
+	ctx := r.Context()
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	defer tx.Rollback(ctx)
+
+	q, err := lockQuiz(ctx, tx, r.PathValue("id"), u.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		apiError(w, http.StatusNotFound, "квиз не найден")
+		return
+	}
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	if q.Status != "active" {
+		apiError(w, http.StatusConflict, "квиз уже закончен")
+		return
+	}
+	if in.Index != q.Current {
+		// повтор или ответ на чужой вопрос: каждый вопрос принимается ровно один раз
+		apiError(w, http.StatusConflict, fmt.Sprintf("сейчас вопрос №%d", q.Current))
+		return
+	}
+	if q.ElapsedMs == nil {
+		apiError(w, http.StatusConflict, "сначала получи вопрос: GET /api/quiz/{id}/question")
+		return
+	}
+	cur := q.Questions[q.Current]
+	inTime := *q.ElapsedMs <= cur.Limit*1000+graceMs
+	if inTime && cur.Type == "map" &&
+		(in.Lat == nil || in.Lng == nil || *in.Lat < -90 || *in.Lat > 90 || *in.Lng < -180 || *in.Lng > 180) {
+		apiError(w, http.StatusBadRequest, "для вопроса на карте нужны lat (−90..90) и lng (−180..180)")
+		return
+	}
+	if inTime && cur.Type != "map" && in.OptionID == "" {
+		apiError(w, http.StatusBadRequest, "нужен option_id")
+		return
+	}
+	res, err := applyAnswer(ctx, tx, q, in, *q.ElapsedMs)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	if err := tx.Commit(ctx); err != nil {
+		serverError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// applyAnswer проверяет ответ, начисляет очки и двигает квиз дальше.
+// Пустой ответ = время вышло.
+func applyAnswer(ctx context.Context, tx pgx.Tx, q *quizRow, in answerIn, ms int) (map[string]any, error) {
+	cur := q.Questions[q.Current]
+	res := map[string]any{"index": q.Current, "explain": cur.Explain}
+
+	timeout := ms > cur.Limit*1000+graceMs
+	tooFast := ms < minAnswerMs
+	correct, km, answer := false, 0.0, in.OptionID
+
+	switch {
+	case timeout:
+		res["timeout"] = true
+		answer = ""
+	case cur.Type == "map":
+		if in.Lat == nil || in.Lng == nil {
+			return nil, errors.New("нет lat/lng") // не должно случаться: проверяем ниже
+		}
+		km = distanceKm(*in.Lat, *in.Lng, cur.Lat, cur.Lng)
+		correct = km <= mapCorrectKm
+		answer = fmt.Sprintf("%.4f,%.4f", *in.Lat, *in.Lng)
+		res["km"] = int(km)
+		res["lat"], res["lng"] = cur.Lat, cur.Lng
+	default:
+		correct = in.OptionID == cur.Answer
+	}
+	if cur.Type != "map" {
+		res["correct_option"] = cur.Answer
+	}
+
+	points := 0
+	if !timeout {
+		points = scoreAnswer(cur, correct, km, ms, q.Streak)
+	}
+	if tooFast {
+		// бот или скрипт: ответ не засчитан, админ увидит флаг
+		correct, points = false, 0
+		res["rejected"] = "слишком быстрый ответ"
+		if err := addFlag(ctx, tx, q.UserID, q.ID, fmt.Sprintf("ответ за %d мс на вопрос %d", ms, q.Current)); err != nil {
+			return nil, err
+		}
+		q.Flagged = true
+	}
+
+	streak := 0
+	if correct {
+		streak = q.Streak + 1
+	}
+	maxStreak := max(q.MaxStreak, streak)
+	correctN := q.Correct
+	if correct {
+		correctN++
+	}
+	bestKm := q.BestMapKm
+	if cur.Type == "map" && !timeout && !tooFast && (bestKm == nil || int(km) < *bestKm) {
+		k := int(km)
+		bestKm = &k
+	}
+
+	if _, err := tx.Exec(ctx, `INSERT INTO quiz_answers (quiz_id, idx, answer, correct, points, ms) VALUES ($1, $2, $3, $4, $5, $6)`,
+		q.ID, q.Current, answer, correct, points, ms); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE quizzes SET current = current + 1, sent_at = NULL, correct = $2, score = score + $3,
+			streak = $4, max_streak = $5, best_map_km = $6, flagged = $7
+		WHERE id = $1`, q.ID, correctN, points, streak, maxStreak, bestKm, q.Flagged); err != nil {
+		return nil, err
+	}
+	q.Current++
+	q.Correct, q.Score, q.Streak, q.MaxStreak, q.BestMapKm = correctN, q.Score+points, streak, maxStreak, bestKm
+
+	res["correct"], res["points"], res["score"], res["streak"] = correct, points, q.Score, streak
+	res["finished"] = q.Current >= len(q.Questions)
+	if q.Current >= len(q.Questions) {
+		result, err := finishQuiz(ctx, tx, q, "finished")
+		if err != nil {
+			return nil, err
+		}
+		res["result"] = result
+	}
+	return res, nil
+}
+
+// ---------- уход со вкладки ----------
+
+// POST /api/quiz/{id}/focus-lost — фронт сообщает, что игрок ушёл со вкладки
+// (document.visibilitychange). В ранговом третий уход = матч проигран.
+func quizFocusLost(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	var n int
+	var mode string
+	err := db.QueryRow(r.Context(), `
+		UPDATE quizzes SET focus_lost = focus_lost + 1
+		WHERE id = $1 AND user_id = $2 AND status = 'active'
+		RETURNING focus_lost, mode`, r.PathValue("id"), u.ID).Scan(&n, &mode)
+	if errors.Is(err, pgx.ErrNoRows) {
+		apiError(w, http.StatusNotFound, "активный квиз не найден")
+		return
+	}
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	msg := ""
+	if mode == "ranked" {
+		if n >= focusLostLimit {
+			msg = "Ты слишком часто уходил со вкладки: матч будет засчитан как поражение."
+		} else {
+			msg = fmt.Sprintf("Не уходи со вкладки во время рангового матча. Предупреждение %d из %d.", n, focusLostLimit-1)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"focus_lost": n, "limit": focusLostLimit, "message": msg})
+}
+
+// ---------- завершение ----------
+
+type quizResult struct {
+	Mode            string        `json:"mode"`
+	Status          string        `json:"status"`
+	Correct         int           `json:"correct"`
+	Total           int           `json:"total"`
+	Score           int           `json:"score"`
+	MaxStreak       int           `json:"max_streak"`
+	RatingBefore    *int          `json:"rating_before,omitempty"`
+	RatingAfter     *int          `json:"rating_after,omitempty"`
+	RatingDelta     int           `json:"rating_delta"`
+	Win             bool          `json:"win"`
+	Rank            *Rank         `json:"rank,omitempty"`
+	Flagged         bool          `json:"flagged"`
+	Notes           []string      `json:"notes,omitempty"`
+	NewAchievements []Achievement `json:"new_achievements"`
+}
+
+// finishQuiz подводит итог: рейтинг, очки игрока, флаги, достижения.
+// status — finished (ответил на всё) или abandoned (бросил; неотвеченные = неверные).
+func finishQuiz(ctx context.Context, tx pgx.Tx, q *quizRow, status string) (*quizResult, error) {
+	total := len(q.Questions)
+	res := &quizResult{Mode: q.Mode, Status: status, Correct: q.Correct, Total: total,
+		Score: q.Score, MaxStreak: q.MaxStreak, Flagged: q.Flagged, NewAchievements: []Achievement{}}
+
+	withheld := 0
+	if q.Mode == "ranked" {
+		perf := float64(q.Correct) / float64(total)
+		if q.FocusLost >= focusLostLimit {
+			perf = 0
+			res.Notes = append(res.Notes, "матч проигран: слишком много уходов со вкладки")
+			if err := addFlag(ctx, tx, q.UserID, q.ID, fmt.Sprintf("уходов со вкладки: %d", q.FocusLost)); err != nil {
+				return nil, err
+			}
+		}
+		if status == "finished" && q.Correct >= suspectCorrect {
+			med, err := medianCorrectMs(ctx, tx, q.ID)
+			if err != nil {
+				return nil, err
+			}
+			if med > 0 && med < suspectMedianMs {
+				res.Flagged, q.Flagged = true, true
+				if err := addFlag(ctx, tx, q.UserID, q.ID, fmt.Sprintf("%d/%d верно, медиана ответа %d мс", q.Correct, total, med)); err != nil {
+					return nil, err
+				}
+			}
+		}
+		before := 1000
+		if q.RatingBefore != nil {
+			before = *q.RatingBefore
+		}
+		// рейтинг мог измениться (сброс админом): считаем от текущего
+		var cur int
+		if err := tx.QueryRow(ctx, `SELECT rating FROM users WHERE id = $1 FOR UPDATE`, q.UserID).Scan(&cur); err != nil {
+			return nil, err
+		}
+		delta, win := ratingDelta(cur, perf)
+		if q.Flagged && delta > 0 {
+			withheld, delta = delta, 0
+			res.Notes = append(res.Notes, "рост рейтинга заморожен до проверки администратором")
+		}
+		after := cur + delta
+		res.RatingBefore, res.RatingAfter, res.RatingDelta, res.Win = &before, &after, delta, win
+		rk := rankFor(after)
+		res.Rank = &rk
+		q.RatingAfter = &after
+		winInt := 0
+		if win {
+			winInt = 1
+		}
+		if _, err := tx.Exec(ctx, `UPDATE users SET rating = $2, ranked_games = ranked_games + 1, ranked_wins = ranked_wins + $3 WHERE id = $1`,
+			q.UserID, after, winInt); err != nil {
+			return nil, err
+		}
+	}
+
+	if _, err := tx.Exec(ctx, `
+		UPDATE users SET points = points + $2, games = games + 1, best_streak = GREATEST(best_streak, $3) WHERE id = $1`,
+		q.UserID, q.Score, q.MaxStreak); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE quizzes SET status = $2, finished_at = now(), rating_after = $3, flagged = $4, withheld = $5 WHERE id = $1`,
+		q.ID, status, q.RatingAfter, q.Flagged, withheld); err != nil {
+		return nil, err
+	}
+	q.Status = status
+
+	ach, err := checkAchievements(ctx, tx, q.UserID, q, res)
+	if err != nil {
+		return nil, err
+	}
+	res.NewAchievements = ach
+	return res, nil
+}
+
+func medianCorrectMs(ctx context.Context, tx pgx.Tx, quizID string) (int, error) {
+	rows, err := tx.Query(ctx, `SELECT ms FROM quiz_answers WHERE quiz_id = $1 AND correct`, quizID)
+	if err != nil {
+		return 0, err
+	}
+	ms, err := pgx.CollectRows(rows, pgx.RowTo[int])
+	if err != nil || len(ms) == 0 {
+		return 0, err
+	}
+	sort.Ints(ms)
+	return ms[len(ms)/2], nil
+}
+
+func addFlag(ctx context.Context, tx pgx.Tx, userID int64, quizID, reason string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO cheat_flags (user_id, quiz_id, reason) VALUES ($1, $2, $3)`, userID, quizID, reason)
+	return err
+}
+
+// abandonStaleQuizzes закрывает брошенные квизы: ранговые через 15 минут, тренировки через час.
+// Брошенный ранговый считается: неотвеченные вопросы — неверные. Сбежать от поражения нельзя.
+func abandonStaleQuizzes(ctx context.Context) error {
+	return abandonWhere(ctx, `status = 'active' AND (
+		(mode = 'ranked' AND started_at < now() - interval '15 minutes') OR
+		(mode = 'practice' AND started_at < now() - interval '1 hour'))`)
+}
+
+func abandonWhere(ctx context.Context, where string, args ...any) error {
+	rows, err := db.Query(ctx, `SELECT id, user_id FROM quizzes WHERE `+where, args...)
+	if err != nil {
+		return err
+	}
+	type ref struct {
+		id  string
+		uid int64
+	}
+	var list []ref
+	for rows.Next() {
+		var x ref
+		rows.Scan(&x.id, &x.uid)
+		list = append(list, x)
+	}
+	rows.Close()
+	for _, x := range list {
+		tx, err := db.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		q, err := lockQuiz(ctx, tx, x.id, x.uid)
+		if err == nil && q.Status == "active" {
+			_, err = finishQuiz(ctx, tx, q, "abandoned")
+		}
+		if err == nil {
+			err = tx.Commit(ctx)
+		}
+		tx.Rollback(ctx)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ---------- итоги и история ----------
+
+// GET /api/quiz/{id}/result — итог законченного квиза с разбором всех вопросов
+func quizResultHandler(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	q, err := scanQuiz(db.QueryRow(r.Context(), `SELECT `+quizCols+` FROM quizzes WHERE id = $1 AND user_id = $2`, r.PathValue("id"), u.ID))
+	if errors.Is(err, pgx.ErrNoRows) {
+		apiError(w, http.StatusNotFound, "квиз не найден")
+		return
+	}
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	if q.Status == "active" {
+		apiError(w, http.StatusConflict, "квиз ещё идёт")
+		return
+	}
+	rows, err := db.Query(r.Context(), `SELECT idx, answer, correct, points, ms FROM quiz_answers WHERE quiz_id = $1 ORDER BY idx`, q.ID)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	defer rows.Close()
+	given := map[int]map[string]any{}
+	for rows.Next() {
+		var idx, points, ms int
+		var ans string
+		var ok bool
+		rows.Scan(&idx, &ans, &ok, &points, &ms)
+		given[idx] = map[string]any{"answer": ans, "correct": ok, "points": points, "ms": ms}
+	}
+	review := []map[string]any{}
+	for i, qq := range q.Questions {
+		item := map[string]any{"index": i, "type": qq.Type, "prompt": qq.Prompt, "options": qq.Options, "explain": qq.Explain}
+		if qq.Type == "map" {
+			item["lat"], item["lng"] = qq.Lat, qq.Lng
+		} else {
+			item["correct_option"] = qq.Answer
+		}
+		if g, ok := given[i]; ok {
+			item["given"] = g
+		}
+		review = append(review, item)
+	}
+	delta := 0
+	if q.RatingBefore != nil && q.RatingAfter != nil {
+		delta = *q.RatingAfter - *q.RatingBefore
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"id": q.ID, "mode": q.Mode, "status": q.Status, "correct": q.Correct, "total": len(q.Questions),
+		"score": q.Score, "max_streak": q.MaxStreak, "rating_before": q.RatingBefore, "rating_after": q.RatingAfter,
+		"rating_delta": delta, "flagged": q.Flagged, "review": review,
+	})
+}
+
+// GET /api/quiz/history — последние 20 квизов игрока
+func quizHistory(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	rows, err := db.Query(r.Context(), `
+		SELECT id, mode, status, correct, jsonb_array_length(questions), score, rating_before, rating_after, started_at
+		FROM quizzes WHERE user_id = $1 ORDER BY started_at DESC LIMIT 20`, u.ID)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	defer rows.Close()
+	list := []map[string]any{}
+	for rows.Next() {
+		var id, mode, status string
+		var correct, total, score int
+		var rb, ra *int
+		var started any
+		rows.Scan(&id, &mode, &status, &correct, &total, &score, &rb, &ra, &started)
+		list = append(list, map[string]any{"id": id, "mode": mode, "status": status, "correct": correct,
+			"total": total, "score": score, "rating_before": rb, "rating_after": ra, "started_at": started})
+	}
+	writeJSON(w, http.StatusOK, list)
+}

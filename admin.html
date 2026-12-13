@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Панель</title>
+<style>
+  :root { --bg:#0f1419; --card:#18202a; --line:#2a3542; --text:#e6edf3; --muted:#8b98a5; --gold:#e3b341; --teal:#2bb5a8; --red:#f0605d; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; gap:16px; align-items:center; padding:12px 20px; border-bottom:1px solid var(--line); }
+  header b { color:var(--gold); }
+  nav button { background:none; border:0; color:var(--muted); padding:6px 10px; cursor:pointer; font:inherit; border-radius:6px; }
+  nav button.on { color:var(--text); background:var(--card); }
+  main { padding:20px; max-width:1200px; margin:auto; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; }
+  .card .n { font-size:28px; font-weight:700; color:var(--teal); }
+  .card .l { color:var(--muted); font-size:13px; }
+  table { width:100%; border-collapse:collapse; background:var(--card); border-radius:10px; overflow:hidden; }
+  th, td { padding:8px 10px; border-bottom:1px solid var(--line); text-align:left; font-size:14px; }
+  th { color:var(--muted); font-weight:500; }
+  tr.bad td { color:var(--red); }
+  input, button.act { font:inherit; padding:7px 10px; border-radius:6px; border:1px solid var(--line); background:#0b1015; color:var(--text); }
+  button.act { cursor:pointer; margin-right:4px; }
+  button.act:hover { border-color:var(--gold); }
+  .muted { color:var(--muted); }
+  #login { max-width:320px; margin:80px auto; display:grid; gap:10px; }
+  .err { color:var(--red); min-height:1.4em; }
+</style>
+
+<div id="login">
+  <h2>Вход</h2>
+  <input id="u" placeholder="логин" autocomplete="username">
+  <input id="p" type="password" placeholder="пароль" autocomplete="current-password">
+  <button class="act" id="go">Войти</button>
+  <div class="err" id="lerr"></div>
+</div>
+
+<div id="app" hidden>
+  <header>
+    <b>Админ-панель</b>
+    <nav id="tabs">
+      <button data-t="stats" class="on">Обзор</button>
+      <button data-t="flags">Подозрения</button>
+      <button data-t="users">Игроки</button>
+      <button data-t="quizzes">Квизы</button>
+      <button data-t="log">Журнал</button>
+    </nav>
+    <span class="muted" id="who" style="margin-left:auto"></span>
+    <button class="act" id="out">Выйти</button>
+  </header>
+  <main id="view"></main>
+</div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+
+async function api(url, body) {
+  const opt = body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+  const res = await fetch(url, opt);
+  if (res.status === 404 && url.startsWith('/api/admin')) throw new Error('нет доступа');
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return data;
+}
+const fmt = (t) => t ? new Date(t).toLocaleString('ru-RU') : '';
+
+function table(cols, rows, rowClass) {
+  const t = el('table'), head = el('tr');
+  cols.forEach(([title]) => head.append(el('th', title)));
+  t.append(head);
+  if (!rows.length) { const tr = el('tr'); const td = el('td', 'Пусто', 'muted'); td.colSpan = cols.length; tr.append(td); t.append(tr); }
+  rows.forEach((r) => {
+    const tr = el('tr', null, rowClass ? rowClass(r) : '');
+    cols.forEach(([, get]) => { const v = get(r); const td = el('td'); v instanceof Node ? td.append(v) : (td.textContent = v ?? ''); tr.append(td); });
+    t.append(tr);
+  });
+  return t;
+}
+function btn(text, fn) {
+  const b = el('button', text, 'act');
+  b.onclick = async () => { try { await fn(); show(current); } catch (e) { alert(e.message); } };
+  return b;
+}
+function group(...items) { const s = el('span'); s.append(...items); return s; }
+
+const views = {
+  async stats(v) {
+    const s = await api('/api/admin/stats');
+    const cards = el('div', null, 'cards');
+    [['Игроков', s.users], ['Активны за 24 ч', s.active_24h], ['Квизов', s.quizzes], ['Ранговых', s.ranked],
+     ['Открытых подозрений', s.open_flags], ['Заблокировано', s.banned]].forEach(([l, n]) => {
+      const c = el('div', null, 'card'); c.append(el('div', n, 'n'), el('div', l, 'l')); cards.append(c);
+    });
+    v.append(cards, el('h3', 'Точность по типам вопросов'),
+      table([['Тип', (r) => r.type], ['Ответов', (r) => r.answers], ['Верно, %', (r) => r.accuracy]], s.accuracy_by_type));
+  },
+  async flags(v) {
+    const list = await api('/api/admin/flags');
+    v.append(el('p', 'Неразобранные подозрения. «Ложная тревога» вернёт замороженный рейтинг, «Откатить» снимет очки и рейтинг матча.', 'muted'));
+    v.append(table([
+      ['Когда', (r) => fmt(r.created_at)], ['Игрок', (r) => r.username], ['Режим', (r) => r.mode],
+      ['Результат', (r) => r.total ? `${r.correct}/${r.total}, ${r.score} оч.` : ''],
+      ['Заморожено', (r) => r.withheld || ''], ['Причина', (r) => r.reason],
+      ['', (r) => group(
+        btn('Ложная тревога', () => api(`/api/admin/flags/${r.id}/resolve`, { action: 'dismiss' })),
+        btn('Откатить', () => api(`/api/admin/flags/${r.id}/resolve`, { action: 'revert' })),
+        btn('Бан', () => confirm(`Заблокировать ${r.username}?`) && api(`/api/admin/flags/${r.id}/resolve`, { action: 'ban' })))],
+    ], list));
+  },
+  async users(v) {
+    const q = el('input'); q.placeholder = 'поиск по логину'; q.value = views.usersQuery || '';
+    q.onchange = () => { views.usersQuery = q.value; show('users'); };
+    v.append(q, el('p'));
+    const list = await api('/api/admin/users?q=' + encodeURIComponent(q.value));
+    v.append(table([
+      ['Логин', (r) => r.username], ['Роль', (r) => r.role], ['Рейтинг', (r) => `${r.rating} (${r.rank})`],
+      ['Очки', (r) => r.points], ['Игр', (r) => r.games], ['Подозр.', (r) => r.open_flags || ''],
+      ['С', (r) => fmt(r.created_at)],
+      ['', (r) => group(
+        btn(r.banned ? 'Разбанить' : 'Бан', () => api(`/api/admin/users/${r.id}/ban`, { banned: !r.banned })),
+        btn(r.role === 'admin' ? 'Снять админа' : 'Сделать админом', () =>
+          confirm('Изменить роль?') && api(`/api/admin/users/${r.id}/role`, { role: r.role === 'admin' ? 'player' : 'admin' })),
+        btn('Сброс рейтинга', () => confirm('Сбросить рейтинг на 1000?') && api(`/api/admin/users/${r.id}/reset-rating`, {})))],
+    ], list, (r) => r.banned ? 'bad' : ''));
+  },
+  async quizzes(v) {
+    const list = await api('/api/admin/quizzes');
+    v.append(table([
+      ['Начат', (r) => fmt(r.started_at)], ['Игрок', (r) => r.username], ['Режим', (r) => r.mode],
+      ['Статус', (r) => r.status], ['Верно', (r) => `${r.correct}/${r.total}`], ['Очки', (r) => r.score],
+      ['Рейтинг', (r) => r.rating_before != null ? `${r.rating_before} → ${r.rating_after ?? '…'}` : ''],
+      ['Ср. время', (r) => r.avg_ms ? (r.avg_ms / 1000).toFixed(1) + ' с' : ''], ['Уходы', (r) => r.focus_lost || ''],
+    ], list, (r) => r.flagged ? 'bad' : ''));
+  },
+  async log(v) {
+    const list = await api('/api/admin/log');
+    v.append(table([['Когда', (r) => fmt(r.at)], ['Админ', (r) => r.admin], ['Действие', (r) => r.action], ['Цель', (r) => r.target]], list));
+  },
+};
+
+let current = 'stats';
+async function show(t) {
+  current = t;
+  document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.t === t));
+  const v = $('#view'); v.textContent = 'Загрузка…';
+  const box = el('div');
+  try { await views[t](box); v.textContent = ''; v.append(box); }
+  catch (e) { v.textContent = e.message; }
+}
+$('#tabs').onclick = (e) => e.target.dataset.t && show(e.target.dataset.t);
+
+async function start() {
+  try {
+    const me = await api('/api/me');
+    if (me.role !== 'admin') throw new Error('нет доступа');
+    $('#who').textContent = me.username;
+    $('#login').hidden = true; $('#app').hidden = false;
+    show('stats');
+  } catch { $('#login').hidden = false; $('#app').hidden = true; }
+}
+$('#go').onclick = async () => {
+  try { await api('/api/auth/login', { username: $('#u').value, password: $('#p').value }); $('#lerr').textContent = ''; start(); }
+  catch (e) { $('#lerr').textContent = e.message; }
+};
+$('#p').onkeydown = (e) => e.key === 'Enter' && $('#go').click();
+$('#out').onclick = async () => { await api('/api/auth/logout', {}); start(); };
+start();
+</script>
+</html>
