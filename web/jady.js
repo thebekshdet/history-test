@@ -762,11 +762,16 @@ const ERA_GROUPS = [['all', 'Все'], ['ancient', 'Древность'], ['medi
 const ERA_ART = { ancient: 'ancient', medieval: 'turkic', khanate: 'khanate', modern: 'modern' };
 async function eras() {
   if (!eraCache) eraCache = await api('GET', '/api/eras');
+  await loadLectures();
   const list = eraCache.filter(e => eraFilter === 'all' || e.group === eraFilter);
+  const lects = lectures.filter(x => eraFilter === 'all' || x.era === eraFilter);
   return `${pageHead('ПУТЕШЕСТВИЕ ВО ВРЕМЕНИ', 'Исторические эпохи', 'Изучай историю Казахстана шаг за шагом.')}
-  <div class="daily-banner"><div><div class="eyebrow">ТВОЙ МАРШРУТ ОБУЧЕНИЯ</div><h2>От древних племён до современности</h2><p>Выбирай государство, чтобы увидеть ключевые события и правителей.</p></div><div class="daily-number">${String(eraCache.length).padStart(2, '0')}<small>ГОСУДАРСТВ</small></div></div>
+  <div class="daily-banner"><div><div class="eyebrow">ТВОЙ МАРШРУТ ОБУЧЕНИЯ</div><h2>От древних племён до современности</h2><p>Читай лекции по порядку, а государства открывай, чтобы увидеть события и правителей.</p></div><div class="daily-number">${String(eraCache.length).padStart(2, '0')}<small>ГОСУДАРСТВ</small></div></div>
   <div class="chip-row">${ERA_GROUPS.map(([k, l]) => `<button class="chip ${k === eraFilter ? 'on' : ''}" data-era-g="${k}">${l}</button>`).join('')}</div>
-  <div class="era-grid">${list.map(e => `<a class="era-card card" href="#era/${esc(e.id)}"><div class="era-art ${ERA_ART[e.group] || 'empire'}"><span>${String(e.n).padStart(2, '0')} · ${esc(e.date_label)}</span></div><div class="era-info"><h3 data-raw>${esc(e.name)}</h3><p><span data-raw>${esc(e.name_kk)}</span>${e.capitals?.length ? ' · столица: <span data-raw>' + esc(e.capitals.join(', ')) + '</span>' : ''}</p><small>${e.events} ${plural(e.events, 'событие', 'события', 'событий')} · ${e.rulers} ${plural(e.rulers, 'правитель', 'правителя', 'правителей')} &nbsp; →</small></div></a>`).join('')}</div>`;
+  <div class="section-head"><h2>Лекции</h2><small class="muted">${lects.length} ${plural(lects.length, 'лекция', 'лекции', 'лекций')}</small></div>
+  <div class="lect-list">${lects.map(x => lectRow(x, lectures.indexOf(x))).join('') || '<div class="empty">Нет лекций для этой эпохи.</div>'}</div>
+  <div class="section-head"><h2>Государства</h2><small class="muted">${list.length}</small></div>
+  <div class="era-grid">${list.map(eraCard).join('')}</div>`;
 }
 app.addEventListener('click', e => { const c = e.target.closest('[data-era-g]'); if (c) { eraFilter = c.dataset.eraG; route(); } });
 
@@ -834,28 +839,32 @@ app.addEventListener('click', e => {
 });
 app.addEventListener('change', e => { if (e.target.id === 'mapEv' && bigMap) { mapShowEvents = e.target.checked; mapShowEvents ? evLayer.addTo(bigMap) : evLayer.remove(); } });
 
-/* ---------- лекции ---------- */
+/* ---------- лекции (часть раздела «Исторические эпохи») ---------- */
 let lectures = null;
-const lectImg = (l, i) => l.photos && l.photos[i] ? `<figure class="lect-photo"><img src="/img/lectures/${esc(l.photos[i].file)}" alt="${esc(l.photos[i].caption || l.title)}" loading="lazy"><figcaption data-raw>${esc(l.photos[i].caption || '')}</figcaption></figure>` : '';
-async function lecturesPage(id) {
-  if (!lectures) lectures = await fetch('/lectures.json').then(r => r.json());
-  const l = id && lectures.find(x => x.id === id);
-  if (!l) return `${pageHead('ЛЕКЦИИ', 'Лекции по истории Казахстана', 'Коротко о главном по каждой эпохе: даты, личности, термины — всё, что спрашивают на ЕНТ.')}
+const loadLectures = async () => lectures || (lectures = await fetch('/lectures.json').then(r => r.json()));
+const eraCard = e => `<a class="era-card card" href="#era/${esc(e.id)}"><div class="era-art ${ERA_ART[e.group] || 'empire'}"><span>${String(e.n).padStart(2, '0')} · ${esc(e.date_label)}</span></div><div class="era-info"><h3 data-raw>${esc(e.name)}</h3><p><span data-raw>${esc(e.name_kk)}</span>${e.capitals?.length ? ' · столица: <span data-raw>' + esc(e.capitals.join(', ')) + '</span>' : ''}</p><small>${e.events} ${plural(e.events, 'событие', 'события', 'событий')} · ${e.rulers} ${plural(e.rulers, 'правитель', 'правителя', 'правителей')} &nbsp; →</small></div></a>`;
+const lectRow = (x, i) => `<a class="lect-row card" href="#lecture/${esc(x.id)}"><span class="lect-n">${String(i + 1).padStart(2, '0')}</span><span class="lect-main"><small data-raw>${esc(x.years)}</small><b data-raw>${esc(x.title)}</b><span class="tiny muted" data-raw>${esc(x.intro)}</span></span><span class="lect-go">Лекция →</span></a>`;
+async function lecture(id) {
+  await loadLectures();
+  if (!eraCache) eraCache = await api('GET', '/api/eras');
+  const i = lectures.findIndex(x => x.id === id), l = lectures[i];
+  if (!l) { location.hash = '#eras'; return ''; }
+  const prev = lectures[i - 1], next = lectures[i + 1];
+  const states = eraCache.filter(e => e.group === l.era);
+  return `<a class="text-link" href="#eras">← Все эпохи</a>
+  ${pageHead(`Лекция ${i + 1} из ${lectures.length} · <span data-raw>${esc(l.years)}</span>`, `<span data-raw>${esc(l.title)}</span>`, `<span data-raw>${esc(l.intro)}</span>`)}
   ${uiLang !== 'ru' ? '<div class="note">Тексты лекций — на русском языке.</div>' : ''}
-  <div class="lect-grid">${lectures.map((x, i) => `<a class="lect-card card" href="#lectures/${esc(x.id)}">${x.photos?.length ? `<img src="/img/lectures/${esc(x.photos[0].file)}" alt="" loading="lazy">` : `<div class="lect-num">${String(i + 1).padStart(2, '0')}</div>`}<div class="lect-body"><small data-raw>${esc(x.years)}</small><h3 data-raw>${esc(x.title)}</h3><p data-raw>${esc(x.intro)}</p><span class="tiny muted">Лекция ${i + 1} · ${Math.max(3, Math.round(JSON.stringify(x).length / 1400))} мин чтения</span></div></a>`).join('')}</div>`;
-  const i = lectures.indexOf(l), next = lectures[i + 1];
-  return `<a class="text-link" href="#lectures">← Все лекции</a>
-  ${pageHead(`<span data-raw>${esc(l.years)}</span>`, `<span data-raw>${esc(l.title)}</span>`, `<span data-raw>${esc(l.intro)}</span>`)}
   <div class="lect-layout">
-    <article class="card card-pad lect-text" data-raw>${lectImg(l, 0)}${l.sections.map((x, k) => `<h3>${esc(x.h)}</h3><p>${esc(x.t)}</p>${k === 1 ? lectImg(l, 1) : ''}`).join('')}${(l.photos || []).slice(2).map((_, k) => lectImg(l, k + 2)).join('')}</article>
+    <article class="card card-pad lect-text" data-raw>${l.sections.map(x => `<h3>${esc(x.h)}</h3><p>${esc(x.t)}</p>`).join('')}</article>
     <aside class="lect-side">
       <section class="card card-pad"><h3>Ключевые даты</h3><div class="timeline">${l.dates.map(d => `<div data-raw><div class="date">${esc(d.d)}</div><small>${esc(d.t)}</small></div>`).join('')}</div></section>
       <section class="card card-pad"><h3>Личности</h3>${l.people.map(p => `<div class="lect-def" data-raw><b>${esc(p.n)}</b><small>${esc(p.t)}</small></div>`).join('')}</section>
       <section class="card card-pad"><h3>Термины</h3>${l.terms.map(p => `<div class="lect-def" data-raw><b>${esc(p.n)}</b><small>${esc(p.t)}</small></div>`).join('')}</section>
-      <div class="row wrap"><a href="#map" class="secondary-btn" data-lect-map="${esc(l.period)}">Историческая карта</a><a href="#tests" class="primary-btn">Проверить себя →</a></div>
-      ${next ? `<a class="text-link" href="#lectures/${esc(next.id)}">Следующая лекция →</a>` : ''}
+      <div class="row wrap"><a href="#map" class="secondary-btn" data-lect-map="${esc(l.period)}">На карте</a><a href="#tests" class="primary-btn">Проверить себя →</a></div>
     </aside>
-  </div>`;
+  </div>
+  ${states.length ? `<div class="section-head"><h2>Государства этой эпохи</h2></div><div class="era-grid">${states.map(eraCard).join('')}</div>` : ''}
+  <div class="lect-nav">${prev ? `<a class="secondary-btn" href="#lecture/${esc(prev.id)}">← Предыдущая лекция</a>` : '<span></span>'}${next ? `<a class="primary-btn" href="#lecture/${esc(next.id)}">Следующая лекция →</a>` : ''}</div>`;
 }
 app.addEventListener('click', e => { const m = e.target.closest('[data-lect-map]'); if (m) mapPeriod = m.dataset.lectMap; });
 
@@ -906,13 +915,14 @@ app.addEventListener('click', async e => {
 const routes = {
   home: ['Главная', home], tests: ['Тесты', tests], quiz: ['Тест', quiz], result: ['Итоги', result],
   competition: ['Соревнования', competition], eras: ['Исторические эпохи', eras], era: ['Эпоха', era],
-  map: ['Историческая карта', map], lectures: ['Лекции', lecturesPage], exam: ['Режим ЕНТ', exam], duel: ['Дуэль', duel], tournament: ['Турнир дня', tournament], profile: ['Профиль', profile], settings: ['Настройки', settings],
+  map: ['Историческая карта', map], lecture: ['Лекция', lecture], exam: ['Режим ЕНТ', exam], duel: ['Дуэль', duel], tournament: ['Турнир дня', tournament], profile: ['Профиль', profile], settings: ['Настройки', settings],
 };
-const navOf = { quiz: 'tests', result: 'tests', era: 'eras', duel: 'competition', tournament: 'competition' };
+const navOf = { quiz: 'tests', result: 'tests', era: 'eras', lecture: 'eras', duel: 'competition', tournament: 'competition' };
 let routeSeq = 0;
 async function route() {
   if (!me) return;
   let [key, arg] = (location.hash.slice(1) || 'home').split('/');
+  if (key === 'lectures') { key = 'eras'; history.replaceState(null, '', '#eras'); }
   if (!routes[key]) key = 'home';
   if (key !== 'quiz') {
     clearInterval(Q.timer);
