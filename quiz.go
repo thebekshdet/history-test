@@ -35,18 +35,20 @@ type quizRow struct {
 	BestMapKm                 *int
 	RatingBefore, RatingAfter *int
 	Flagged                   bool
+	Ref                       *string // дуэль или день турнира
+	Lang                      string
 }
 
 const quizCols = `id, mode, status, user_id, questions, current,
 	(EXTRACT(EPOCH FROM now() - sent_at) * 1000)::int,
-	correct, score, streak, max_streak, focus_lost, best_map_km, rating_before, rating_after, flagged`
+	correct, score, streak, max_streak, focus_lost, best_map_km, rating_before, rating_after, flagged, ref, lang`
 
 func scanQuiz(row pgx.Row) (*quizRow, error) {
 	q := &quizRow{}
 	var raw []byte
 	err := row.Scan(&q.ID, &q.Mode, &q.Status, &q.UserID, &raw, &q.Current, &q.ElapsedMs,
 		&q.Correct, &q.Score, &q.Streak, &q.MaxStreak, &q.FocusLost, &q.BestMapKm,
-		&q.RatingBefore, &q.RatingAfter, &q.Flagged)
+		&q.RatingBefore, &q.RatingAfter, &q.Flagged, &q.Ref, &q.Lang)
 	if err != nil {
 		return nil, err
 	}
@@ -81,8 +83,8 @@ func quizStart(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &in) {
 		return
 	}
-	if in.Mode != "practice" && in.Mode != "ranked" {
-		apiError(w, http.StatusBadRequest, "mode: practice или ranked")
+	if in.Mode != "practice" && in.Mode != "ranked" && in.Mode != "exam" {
+		apiError(w, http.StatusBadRequest, "mode: practice, ranked или exam (дуэль и турнир — свои адреса)")
 		return
 	}
 	if in.Lang == "" {
@@ -92,7 +94,7 @@ func quizStart(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "lang: kk|ru|en, section: ancient|medieval|modern, level: 0..4")
 		return
 	}
-	if in.Mode == "ranked" {
+	if in.Mode != "practice" {
 		in.Section, in.Level = "", 0 // ранговый для всех одинаковый: все разделы, сложность растёт
 	}
 	ctx := r.Context()
@@ -113,6 +115,12 @@ func quizStart(w http.ResponseWriter, r *http.Request) {
 			serverError(w, err)
 			return
 		}
+	} else if in.Mode == "exam" {
+		// новый экзамен вместо незаконченного: старый засчитывается как брошенный
+		if err := abandonWhere(ctx, `user_id = $1 AND mode = 'exam' AND status = 'active'`, u.ID); err != nil {
+			serverError(w, err)
+			return
+		}
 	} else {
 		// незаконченные тренировки закрываем: очки за уже данные ответы сохранятся
 		if err := abandonWhere(ctx, `user_id = $1 AND mode = 'practice' AND status = 'active'`, u.ID); err != nil {
@@ -125,18 +133,20 @@ func quizStart(w http.ResponseWriter, r *http.Request) {
 	if in.Mode == "ranked" {
 		n = rankedQuestions
 	}
-	qs := mixQuiz(n, in.Lang, in.Section, in.Level, in.Mode == "ranked")
-	raw, _ := json.Marshal(qs)
-	id := newQuizID()
+	var qs []Question
+	if in.Mode == "exam" {
+		qs = questionsFromIDs(idsOf(ladder(examLevels)), in.Lang) // 20 вопросов, A→D, только банк ЕНТ
+	} else {
+		qs = mixQuiz(n, in.Lang, in.Section, in.Level, in.Mode == "ranked")
+	}
 	var ratingBefore *int
 	if in.Mode == "ranked" {
 		ratingBefore = &u.Rating
 	}
-	_, err := db.Exec(ctx, `INSERT INTO quizzes (id, user_id, mode, questions, rating_before) VALUES ($1, $2, $3, $4, $5)`,
-		id, u.ID, in.Mode, raw, ratingBefore)
+	id, err := insertQuiz(ctx, nil, u.ID, in.Mode, in.Lang, nil, qs, ratingBefore)
 	if err != nil {
 		// одновременный второй старт рангового упрётся в уникальный индекс
-		apiError(w, http.StatusConflict, "ранговый матч уже идёт, обнови страницу")
+		apiError(w, http.StatusConflict, "такой тест уже идёт, обнови страницу")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"id": id, "mode": in.Mode, "total": len(qs), "resumed": false, "current": 0})
@@ -173,7 +183,7 @@ func quizQuestion(w http.ResponseWriter, r *http.Request) {
 			serverError(w, err)
 			return
 		}
-		timedOut = append(timedOut, res)
+		timedOut = append(timedOut, blind(q.Mode, res))
 		if q, err = lockQuiz(ctx, tx, q.ID, u.ID); err != nil {
 			serverError(w, err)
 			return
@@ -206,8 +216,8 @@ func quizQuestion(w http.ResponseWriter, r *http.Request) {
 		"finished":     false,
 		"question":     cur.Public(q.Current, len(q.Questions)),
 		"remaining_ms": remaining,
-		"score":        q.Score,
-		"streak":       q.Streak,
+		"score":        hideFor(q.Mode, q.Score),
+		"streak":       hideFor(q.Mode, q.Streak),
 		"timed_out":    timedOut,
 	})
 }
@@ -278,7 +288,7 @@ func quizAnswer(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, res)
+	writeJSON(w, http.StatusOK, blind(q.Mode, res))
 }
 
 // applyAnswer проверяет ответ, начисляет очки и двигает квиз дальше.
@@ -365,37 +375,6 @@ func applyAnswer(ctx context.Context, tx pgx.Tx, q *quizRow, in answerIn, ms int
 	return res, nil
 }
 
-// ---------- уход со вкладки ----------
-
-// POST /api/quiz/{id}/focus-lost — фронт сообщает, что игрок ушёл со вкладки
-// (document.visibilitychange). В ранговом третий уход = матч проигран.
-func quizFocusLost(w http.ResponseWriter, r *http.Request) {
-	u := currentUser(r)
-	var n int
-	var mode string
-	err := db.QueryRow(r.Context(), `
-		UPDATE quizzes SET focus_lost = focus_lost + 1
-		WHERE id = $1 AND user_id = $2 AND status = 'active'
-		RETURNING focus_lost, mode`, r.PathValue("id"), u.ID).Scan(&n, &mode)
-	if errors.Is(err, pgx.ErrNoRows) {
-		apiError(w, http.StatusNotFound, "активный квиз не найден")
-		return
-	}
-	if err != nil {
-		serverError(w, err)
-		return
-	}
-	msg := ""
-	if mode == "ranked" {
-		if n >= focusLostLimit {
-			msg = "Ты слишком часто уходил со вкладки: матч будет засчитан как поражение."
-		} else {
-			msg = fmt.Sprintf("Не уходи со вкладки во время рангового матча. Предупреждение %d из %d.", n, focusLostLimit-1)
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"focus_lost": n, "limit": focusLostLimit, "message": msg})
-}
-
 // ---------- завершение ----------
 
 type quizResult struct {
@@ -423,6 +402,23 @@ func finishQuiz(ctx context.Context, tx pgx.Tx, q *quizRow, status string) (*qui
 		Score: q.Score, MaxStreak: q.MaxStreak, Flagged: q.Flagged, NewAchievements: []Achievement{}}
 
 	withheld := 0
+	if q.Mode == "exam" && q.FocusLost >= examViolationLimit {
+		// аннулирован: очки не начисляются, админ видит флаг
+		res.Notes = append(res.Notes, "экзамен аннулирован из-за нарушений")
+		res.Score, q.Score, res.Flagged, q.Flagged = 0, 0, true, true
+		if _, err := tx.Exec(ctx, `UPDATE quizzes SET score = 0 WHERE id = $1`, q.ID); err != nil {
+			return nil, err
+		}
+		if err := addFlag(ctx, tx, q.UserID, q.ID, fmt.Sprintf("ЕНТ аннулирован, нарушений: %d", q.FocusLost)); err != nil {
+			return nil, err
+		}
+	}
+	if (q.Mode == "duel" || q.Mode == "tournament") && forfeited(q) {
+		res.Notes = append(res.Notes, "поражение: слишком много нарушений")
+		if err := addFlag(ctx, tx, q.UserID, q.ID, fmt.Sprintf("нарушений: %d", q.FocusLost)); err != nil {
+			return nil, err
+		}
+	}
 	if q.Mode == "ranked" {
 		perf := float64(q.Correct) / float64(total)
 		if q.FocusLost >= focusLostLimit {
@@ -484,6 +480,16 @@ func finishQuiz(ctx context.Context, tx pgx.Tx, q *quizRow, status string) (*qui
 		return nil, err
 	}
 	q.Status = status
+	switch q.Mode {
+	case "duel":
+		if err := duelQuizFinished(ctx, tx, q); err != nil {
+			return nil, err
+		}
+	case "tournament":
+		if err := tourQuizFinished(ctx, tx, q); err != nil {
+			return nil, err
+		}
+	}
 
 	ach, err := checkAchievements(ctx, tx, q.UserID, q, res)
 	if err != nil {
@@ -516,6 +522,9 @@ func addFlag(ctx context.Context, tx pgx.Tx, userID int64, quizID, reason string
 func abandonStaleQuizzes(ctx context.Context) error {
 	return abandonWhere(ctx, `status = 'active' AND (
 		(mode = 'ranked' AND started_at < now() - interval '15 minutes') OR
+		(mode = 'duel' AND started_at < now() - interval '10 minutes') OR
+		(mode = 'tournament' AND started_at < now() - interval '20 minutes') OR
+		(mode = 'exam' AND started_at < now() - interval '40 minutes') OR
 		(mode = 'practice' AND started_at < now() - interval '1 hour'))`)
 }
 
@@ -573,6 +582,10 @@ func quizResultHandler(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusConflict, "квиз ещё идёт")
 		return
 	}
+	if msg := quizReviewLocked(r.Context(), q); msg != "" {
+		apiError(w, http.StatusConflict, msg)
+		return
+	}
 	rows, err := db.Query(r.Context(), `SELECT idx, answer, correct, points, ms FROM quiz_answers WHERE quiz_id = $1 ORDER BY idx`, q.ID)
 	if err != nil {
 		serverError(w, err)
@@ -607,7 +620,7 @@ func quizResultHandler(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"id": q.ID, "mode": q.Mode, "status": q.Status, "correct": q.Correct, "total": len(q.Questions),
 		"score": q.Score, "max_streak": q.MaxStreak, "rating_before": q.RatingBefore, "rating_after": q.RatingAfter,
-		"rating_delta": delta, "flagged": q.Flagged, "review": review,
+		"rating_delta": delta, "flagged": q.Flagged, "review": review, "violations": q.FocusLost, "ref": q.Ref,
 	})
 }
 
@@ -633,4 +646,31 @@ func quizHistory(w http.ResponseWriter, r *http.Request) {
 			"total": total, "score": score, "rating_before": rb, "rating_after": ra, "started_at": started})
 	}
 	writeJSON(w, http.StatusOK, list)
+}
+
+// blind: в режиме ЕНТ и турнире во время игры не говорим, верен ли ответ, — как на настоящем
+// экзамене. Иначе в турнире первые игроки могли бы раздать ответы остальным.
+// Разбор с правильными ответами — после экзамена или после окончания турнира.
+func blind(mode string, res map[string]any) map[string]any {
+	if mode != "exam" && mode != "tournament" {
+		return res
+	}
+	out := map[string]any{"index": res["index"], "finished": res["finished"], "hidden": true}
+	if res["timeout"] != nil {
+		out["timeout"] = true
+	}
+	if res["rejected"] != nil {
+		out["rejected"] = res["rejected"]
+	}
+	if r, ok := res["result"]; ok && mode == "exam" {
+		out["result"] = r
+	}
+	return out
+}
+
+func hideFor(mode string, v int) any {
+	if mode == "exam" || mode == "tournament" {
+		return nil
+	}
+	return v
 }

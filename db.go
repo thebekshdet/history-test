@@ -87,6 +87,58 @@ func createTables(ctx context.Context) error {
 		action     TEXT NOT NULL,
 		target     TEXT NOT NULL,
 		created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+	);
+
+	-- режим ЕНТ, дуэли и турниры (добавлены позже: ALTER для уже созданной базы)
+	ALTER TABLE quizzes DROP CONSTRAINT IF EXISTS quizzes_mode_check;
+	ALTER TABLE quizzes ADD CONSTRAINT quizzes_mode_check CHECK (mode IN ('practice','ranked','exam','duel','tournament'));
+	ALTER TABLE quizzes ADD COLUMN IF NOT EXISTS ref TEXT;              -- id дуэли или день турнира
+	ALTER TABLE quizzes ADD COLUMN IF NOT EXISTS lang TEXT NOT NULL DEFAULT 'ru';
+	ALTER TABLE quizzes ADD COLUMN IF NOT EXISTS violations JSONB NOT NULL DEFAULT '{}'; -- нарушения по видам
+	ALTER TABLE users ADD COLUMN IF NOT EXISTS duel_rating INT NOT NULL DEFAULT 1000;
+	ALTER TABLE users ADD COLUMN IF NOT EXISTS duel_games  INT NOT NULL DEFAULT 0;
+	ALTER TABLE users ADD COLUMN IF NOT EXISTS duel_wins   INT NOT NULL DEFAULT 0;
+	ALTER TABLE users ADD COLUMN IF NOT EXISTS tour_rating INT NOT NULL DEFAULT 1000;
+	ALTER TABLE users ADD COLUMN IF NOT EXISTS tour_games  INT NOT NULL DEFAULT 0;
+	ALTER TABLE users ADD COLUMN IF NOT EXISTS tour_wins   INT NOT NULL DEFAULT 0;
+	ALTER TABLE users ADD COLUMN IF NOT EXISTS ent_date    DATE;
+	CREATE UNIQUE INDEX IF NOT EXISTS quizzes_one_exam ON quizzes (user_id) WHERE status = 'active' AND mode = 'exam';
+
+	CREATE TABLE IF NOT EXISTS duels (
+		id          TEXT PRIMARY KEY,
+		status      TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting','active','finished','cancelled')),
+		p1          BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		p2          BIGINT REFERENCES users(id) ON DELETE CASCADE,
+		lang1       TEXT NOT NULL,
+		q1          TEXT REFERENCES quizzes(id) ON DELETE SET NULL,
+		q2          TEXT REFERENCES quizzes(id) ON DELETE SET NULL,
+		winner      BIGINT,                      -- NULL при ничьей
+		d1          INT,                         -- изменение рейтинга дуэлей
+		d2          INT,
+		seen_at     TIMESTAMPTZ NOT NULL DEFAULT now(), -- ожидающий ещё на странице поиска
+		created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+		started_at  TIMESTAMPTZ,
+		finished_at TIMESTAMPTZ
+	);
+	CREATE INDEX IF NOT EXISTS duels_waiting ON duels (created_at) WHERE status = 'waiting';
+	CREATE UNIQUE INDEX IF NOT EXISTS duels_one_waiting ON duels (p1) WHERE status = 'waiting';
+
+	CREATE TABLE IF NOT EXISTS tournaments (
+		day      DATE PRIMARY KEY,
+		bank_ids JSONB NOT NULL,
+		settled  BOOLEAN NOT NULL DEFAULT false
+	);
+	CREATE TABLE IF NOT EXISTS tournament_entries (
+		day      DATE NOT NULL REFERENCES tournaments(day) ON DELETE CASCADE,
+		user_id  BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		quiz_id  TEXT REFERENCES quizzes(id) ON DELETE SET NULL,
+		done     BOOLEAN NOT NULL DEFAULT false,
+		correct  INT NOT NULL DEFAULT 0,
+		score    INT NOT NULL DEFAULT 0,
+		total_ms INT NOT NULL DEFAULT 0,
+		place    INT,
+		delta    INT,
+		PRIMARY KEY (day, user_id)
 	);`)
 	return err
 }

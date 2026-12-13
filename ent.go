@@ -57,6 +57,7 @@ func loadBank() {
 			panic("questions/bank.json: плохой вопрос " + b.ID)
 		}
 	}
+	indexBank()
 }
 
 // entLimit — секунды на вопрос: длинные ответы и высокий уровень требуют больше времени на чтение.

@@ -35,13 +35,13 @@
       <nav class="main-nav" aria-label="Основная навигация">
         <a href="#home" data-route="home"><span class="icon">⌂</span>Главная</a>
         <a href="#tests" data-route="tests"><span class="icon">▤</span>Тесты</a>
+        <a href="#exam" data-route="exam"><span class="icon">✎</span>Режим ЕНТ</a>
         <a href="#competition" data-route="competition"><span class="icon">♧</span>Соревнования</a>
         <a href="#eras" data-route="eras"><span class="icon">◷</span>Исторические эпохи</a>
       </nav>
       <div class="nav-label explore-label">ИССЛЕДОВАНИЕ</div>
       <nav class="main-nav" aria-label="Исследование">
         <a href="#map" data-route="map"><span class="icon">⌖</span>Историческая карта</a>
-        <a href="#study3d" data-route="study3d"><span class="icon">◇</span>3D-изучение <span class="soon-dot"></span></a>
       </nav>
       <div class="sidebar-bottom">
         <a href="#profile" data-route="profile"><span class="avatar-mini" id="sideAvatar">?</span><span class="user-mini"><b id="sideName"></b><small id="sideRank"></small></span><span class="more">···</span></a>
@@ -51,9 +51,9 @@
     </aside>
     <main class="main-area">
       <header class="topbar">
-        <button class="mobile-brand" onclick="location.hash='#home'">Ж <b>JADY</b></button>
+        <button class="mobile-brand" id="mobileBrand">Ж <b>JADY</b></button>
         <div class="crumb"><span>Пространство ученика</span><span class="crumb-sep">/</span><b id="crumb-title">Главная</b></div>
-        <div class="top-actions"><span class="streak"><span>✳</span> <b id="topStreak">0 дней</b></span><button class="top-avatar" id="topAvatar" onclick="location.hash='#profile'">?</button></div>
+        <div class="top-actions"><span class="streak"><span>✳</span> <b id="topStreak">0 дней</b></span><button class="top-avatar" id="topAvatar">?</button></div>
       </header>
       <div class="content" id="app" tabindex="-1"></div>
       <footer class="footer"><span>© 2026 JADY</span><span>История, которая становится ближе</span><span>Подготовка к ЕНТ</span></footer>
@@ -62,11 +62,14 @@
       <a href="#home" data-route="home"><span class="icon">⌂</span>Главная</a>
       <a href="#tests" data-route="tests"><span class="icon">▤</span>Тесты</a>
       <a href="#competition" data-route="competition"><span class="icon">♧</span>Играть</a>
-      <a href="#eras" data-route="eras"><span class="icon">◷</span>Эпохи</a>
+      <a href="#exam" data-route="exam"><span class="icon">✎</span>ЕНТ</a>
       <a href="#profile" data-route="profile"><span class="icon">◉</span>Профиль</a>
     </nav>
   </div>
   <div class="toast" id="toast" role="status"></div>
+  <!-- режим ЕНТ: блокировка при выходе из полного экрана и окошко камеры (видео не покидает браузер) -->
+  <div class="exam-lock" id="examLock" hidden><div class="exam-lock-card card"><div class="placeholder-icon">⛶</div><h2>Вернись в полноэкранный режим</h2><p>Выход из полного экрана засчитан как нарушение. Три нарушения — экзамен аннулирован.</p><button class="primary-btn" id="examLockBtn">Вернуться к экзамену</button></div></div>
+  <div class="cam-box" id="camBox" hidden><video id="camVideo" muted playsinline></video><div class="cam-status" id="camStatus"></div></div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="jady.js"></script>

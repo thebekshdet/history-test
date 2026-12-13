@@ -93,6 +93,14 @@ func routes(adminPath string) http.Handler {
 	mux.HandleFunc("POST /api/quiz/{id}/focus-lost", requireUser(quizFocusLost))
 	mux.HandleFunc("GET /api/quiz/{id}/result", requireUser(quizResultHandler))
 	mux.HandleFunc("GET /api/quiz/history", requireUser(quizHistory))
+	mux.HandleFunc("POST /api/me/ent-date", requireUser(setEntDate))
+
+	// дуэли и турнир дня
+	mux.HandleFunc("POST /api/duel/find", requireUser(rateLimited(quizLimiter, duelFind)))
+	mux.HandleFunc("GET /api/duel/{id}", requireUser(duelState))
+	mux.HandleFunc("POST /api/duel/{id}/cancel", requireUser(duelCancel))
+	mux.HandleFunc("GET /api/tournament", requireUser(tournamentState))
+	mux.HandleFunc("POST /api/tournament/play", requireUser(rateLimited(quizLimiter, tournamentPlay)))
 
 	// рейтинг, достижения, лидеры
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
@@ -129,6 +137,10 @@ func cleanupLoop() {
 		if err := abandonStaleQuizzes(ctx); err != nil {
 			log.Println("уборка квизов:", err)
 		}
+		if err := settleTournaments(ctx); err != nil {
+			log.Println("итоги турниров:", err)
+		}
+		db.Exec(ctx, `UPDATE duels SET status = 'cancelled', finished_at = now() WHERE status = 'waiting' AND seen_at < now() - interval '1 minute'`)
 		db.Exec(ctx, `DELETE FROM sessions WHERE expires_at < now()`)
 		cancel()
 		time.Sleep(time.Minute)
@@ -169,11 +181,41 @@ func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	return true
 }
 
+const siteCSP = "default-src 'self'; " +
+	"script-src 'self' https://unpkg.com https://cdn.jsdelivr.net 'wasm-unsafe-eval'; " +
+	"style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com; " +
+	"font-src 'self' https://fonts.gstatic.com; " +
+	"img-src 'self' data: blob: https://tile.openstreetmap.org https://unpkg.com https://images.unsplash.com; " +
+	"connect-src 'self' https://cdn.jsdelivr.net https://storage.googleapis.com; " +
+	"media-src 'self' blob:; worker-src 'self' blob:; " +
+	"frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'"
+
 func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Referrer-Policy", "same-origin")
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin") // OSM требует Referer у плиток карты, иначе 403
+		h.Set("Cross-Origin-Opener-Policy", "same-origin")
+		// камера только для самого сайта (режим ЕНТ), микрофон и геолокация не нужны
+		h.Set("Permissions-Policy", "camera=(self), microphone=(), geolocation=(), payment=(), usb=()")
+		if r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https" {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+		// CSP: скрипты только свои и с двух CDN (Leaflet, распознавание лица). Даже если
+		// в данные просочится HTML, встроенный <script> или onclick не выполнится.
+		if r.URL.Path == "/map.html" || r.URL.Path == "/order.html" {
+			// старые страницы стартера со встроенными скриптами
+			h.Set("Content-Security-Policy", strings.Replace(siteCSP, "'wasm-unsafe-eval'", "'unsafe-inline'", 1))
+		} else {
+			h.Set("Content-Security-Policy", siteCSP)
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			h.Set("Cache-Control", "no-store")
+		} else {
+			// после выкладки браузер сразу берёт новые jady.js/css (304, если не менялись)
+			h.Set("Cache-Control", "no-cache")
+		}
 		next.ServeHTTP(w, r)
 	})
 }

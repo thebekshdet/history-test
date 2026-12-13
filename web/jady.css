@@ -67,3 +67,19 @@
 .lang-pill{font-size:9px;font-weight:700;color:#8f7740;background:#f4efdf;border-radius:5px;padding:3px 6px}
 .switch{cursor:pointer;border:0}
 @media(max-width:760px){.quiz-wrap{grid-template-columns:1fr}.result-grid{grid-template-columns:repeat(2,1fr)}.bigmap{height:420px}.qmap{height:260px}}
+
+/* режим ЕНТ, дуэли, турнир */
+.exam-on .sidebar,.exam-on .topbar,.exam-on .mobile-nav,.exam-on .footer{display:none!important}.exam-on .main-area{margin-left:0;padding-bottom:0}
+.exam-lock{position:fixed;inset:0;z-index:50;background:rgba(40,41,34,.72);backdrop-filter:blur(6px);display:grid;place-items:center;padding:20px}.exam-lock[hidden]{display:none}.exam-lock-card{max-width:420px;padding:30px;text-align:center}.exam-lock-card h2{font:600 20px var(--serif);margin:0 0 8px}.exam-lock-card p{font-size:11px;color:#77766c;line-height:1.6;margin:0 0 18px}
+.cam-box{position:fixed;right:16px;bottom:16px;z-index:40;width:176px;background:#fffefa;border:1px solid var(--line);border-radius:10px;overflow:hidden;box-shadow:0 8px 24px rgba(40,41,34,.12)}.cam-box[hidden]{display:none}.cam-box video{width:100%;display:block;transform:scaleX(-1);background:#222}.cam-status{font-size:9px;padding:6px 8px;color:#77766c}.cam-status.ok{color:#5f7a52}.cam-status.warn{color:#b0473a;font-weight:700;background:#fbecea}
+.no-copy{-webkit-user-select:none;user-select:none}
+.answer.chosen{border-color:#c6a75c;background:#f6efdc;color:#4b4c43}.dots i.done{background:#e8dcbc;color:#6f5c2c}
+.opp-box{margin-top:14px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:#faf8f2;display:grid;gap:3px;font-size:10px}.opp-box b{font-size:12px}
+.rating-strip{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:16px}.mini-rating{background:#f2eddf;border:1px solid #e8e1d1;border-radius:10px;padding:14px 16px;display:grid;gap:4px}.mini-rating small{font-size:9px;letter-spacing:1px;color:#8b7847;text-transform:uppercase;font-weight:700}.mini-rating b{font:700 20px var(--display)}.mini-rating em{font-size:10px;color:#828176;font-style:normal}
+.mode-grid.three{grid-template-columns:repeat(3,1fr)}
+.rank-row{display:flex;flex-wrap:wrap;gap:8px}.rank-row span{padding:8px 10px;border:1px solid var(--line);border-radius:8px;font-size:11px;background:#faf9f5}.rank-row small{display:block;font-size:9px;color:#98968a;margin-top:2px}
+.spinner{width:42px;height:42px;border:3px solid #ece5d2;border-top-color:#c6a75c;border-radius:50%;margin:0 auto 18px;animation:spin 1s linear infinite}.spinner.small{width:22px;height:22px;border-width:2px;margin:0}@keyframes spin{to{transform:rotate(360deg)}}
+.vs{display:grid;grid-template-columns:1fr auto 1fr;gap:14px;align-items:center}.vs-side{padding:22px;display:grid;justify-items:center;gap:6px;text-align:center}.vs-side small{font-size:10px;color:#929085}.vs-score{font:700 34px var(--display)}.vs-score small{font-size:14px}.vs-mark{font:700 18px var(--serif);color:#b39856}
+.rules{margin:12px 0 4px;padding-left:18px;display:grid;gap:8px;font-size:11px;line-height:1.6;color:#5d5d54}.check{display:flex;gap:8px;align-items:center;font-size:11px;margin-top:14px;cursor:pointer}
+.date-input{border:1px solid var(--line);border-radius:7px;padding:8px 10px;font:inherit;font-size:11px;background:#fffefa;color:var(--ink)}
+@media(max-width:760px){.rating-strip,.mode-grid.three{grid-template-columns:1fr}.vs{grid-template-columns:1fr}.vs-mark{text-align:center}.cam-box{width:120px;right:10px;bottom:10px}}

@@ -296,10 +296,53 @@ func register(w http.ResponseWriter, r *http.Request) {
 	loginAs(w, r, id)
 }
 
+// Защита от подбора пароля к конкретному аккаунту (даже с разных IP):
+// после loginFailLimit неверных попыток вход в этот аккаунт закрыт на loginLockFor.
+const (
+	loginFailLimit = 8
+	loginLockFor   = 15 * time.Minute
+)
+
+var loginFails = struct {
+	sync.Mutex
+	m map[string][]time.Time
+}{m: map[string][]time.Time{}}
+
+func loginLocked(name string) bool {
+	loginFails.Lock()
+	defer loginFails.Unlock()
+	recent := loginFails.m[name][:0]
+	for _, t := range loginFails.m[name] {
+		if time.Since(t) < loginLockFor {
+			recent = append(recent, t)
+		}
+	}
+	if len(recent) == 0 {
+		delete(loginFails.m, name)
+	} else {
+		loginFails.m[name] = recent
+	}
+	return len(recent) >= loginFailLimit
+}
+
+func loginFailed(name string) {
+	loginFails.Lock()
+	defer loginFails.Unlock()
+	if len(loginFails.m) > 100000 { // память под контролем при атаке на много логинов
+		loginFails.m = map[string][]time.Time{}
+	}
+	loginFails.m[name] = append(loginFails.m[name], time.Now())
+}
+
 // POST /api/auth/login {username, password}
 func login(w http.ResponseWriter, r *http.Request) {
 	var in credentials
 	if !readJSON(w, r, &in) {
+		return
+	}
+	key := strings.ToLower(strings.TrimSpace(in.Username))
+	if loginLocked(key) {
+		apiError(w, http.StatusTooManyRequests, "слишком много неверных попыток, вход в этот аккаунт закрыт на 15 минут")
 		return
 	}
 	var id int64
@@ -310,6 +353,7 @@ func login(w http.ResponseWriter, r *http.Request) {
 		strings.TrimSpace(in.Username)).Scan(&id, &hash, &banned)
 	if errors.Is(err, pgx.ErrNoRows) {
 		checkPassword(dummyHash, in.Password)
+		loginFailed(key)
 		apiError(w, http.StatusUnauthorized, "неверный логин или пароль")
 		return
 	}
@@ -318,6 +362,7 @@ func login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !checkPassword(hash, in.Password) {
+		loginFailed(key)
 		apiError(w, http.StatusUnauthorized, "неверный логин или пароль")
 		return
 	}
@@ -356,10 +401,12 @@ func logout(w http.ResponseWriter, r *http.Request) {
 // GET /api/me — профиль, ранг, статистика, достижения
 func me(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
-	var games, rg, rw, best int
+	var games, rg, rw, best, dr, dg, dw, tr, tg, tw int
 	var created time.Time
-	db.QueryRow(r.Context(), `SELECT games, ranked_games, ranked_wins, best_streak, created_at FROM users WHERE id = $1`, u.ID).
-		Scan(&games, &rg, &rw, &best, &created)
+	var entDate *string
+	db.QueryRow(r.Context(), `SELECT games, ranked_games, ranked_wins, best_streak, created_at,
+		duel_rating, duel_games, duel_wins, tour_rating, tour_games, tour_wins, ent_date::text FROM users WHERE id = $1`, u.ID).
+		Scan(&games, &rg, &rw, &best, &created, &dr, &dg, &dw, &tr, &tg, &tw, &entDate)
 	unlocked, err := unlockedAchievements(r.Context(), u.ID)
 	if err != nil {
 		serverError(w, err)
@@ -369,6 +416,9 @@ func me(w http.ResponseWriter, r *http.Request) {
 	p["stats"] = map[string]int{"games": games, "ranked_games": rg, "ranked_wins": rw, "best_streak": best}
 	p["achievements"] = unlocked
 	p["created_at"] = created
+	p["ent_date"] = entDate
+	p["duel"] = map[string]any{"rating": dr, "rank": rankFor(dr), "games": dg, "wins": dw}
+	p["tournament"] = map[string]any{"rating": tr, "rank": rankFor(tr), "games": tg, "wins": tw}
 	writeJSON(w, http.StatusOK, p)
 }
 

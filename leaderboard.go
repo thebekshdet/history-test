@@ -2,7 +2,7 @@ package main
 
 import "net/http"
 
-// GET /api/leaderboard?by=rating|points|week
+// GET /api/leaderboard?by=rating|points|week|duel|tournament
 //   - rating — ранговый рейтинг (только сыгравшие ранговые матчи);
 //   - points — все очки за всё время;
 //   - week   — очки за последние 7 дней.
@@ -23,8 +23,12 @@ func leaderboard(w http.ResponseWriter, r *http.Request) {
 		         FROM quizzes q JOIN users u ON u.id = q.user_id
 		         WHERE NOT u.banned AND q.status <> 'active' AND q.finished_at > now() - interval '7 days'
 		         GROUP BY u.id`
+	case "duel":
+		query = `SELECT id, username, duel_rating, duel_rating, duel_games FROM users WHERE NOT banned AND duel_games > 0`
+	case "tournament":
+		query = `SELECT id, username, tour_rating, tour_rating, tour_games FROM users WHERE NOT banned AND tour_games > 0`
 	default:
-		apiError(w, http.StatusBadRequest, "by: rating, points или week")
+		apiError(w, http.StatusBadRequest, "by: rating, points, week, duel или tournament")
 		return
 	}
 	// место считается оконной функцией; при равенстве выше тот, у кого меньше id (раньше зарегистрирован)
