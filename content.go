@@ -111,7 +111,8 @@ func mapEvents(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, list)
 }
 
-var typeNames = map[string]string{"order": "Хронология", "year": "Даты", "ruler": "Правители", "map": "География"}
+var typeNames = map[string]string{"order": "Хронология", "year": "Даты", "ruler": "Правители", "map": "География",
+	"ent_ancient": "Древность (ЕНТ)", "ent_medieval": "Средние века (ЕНТ)", "ent_modern": "Новое и новейшее время (ЕНТ)"}
 
 // GET /api/me/stats — статистика игрока для главной и профиля
 func myStats(w http.ResponseWriter, r *http.Request) {
@@ -120,7 +121,8 @@ func myStats(w http.ResponseWriter, r *http.Request) {
 
 	// точность по типам вопросов: что повторить
 	rows, err := db.Query(ctx, `
-		SELECT q.questions->a.idx->>'type', count(*), avg(a.correct::int)
+		SELECT CASE WHEN q.questions->a.idx->>'type' = 'ent' THEN 'ent_' || (q.questions->a.idx->>'section')
+		            ELSE q.questions->a.idx->>'type' END, count(*), avg(a.correct::int)
 		FROM quiz_answers a JOIN quizzes q ON q.id = a.quiz_id
 		WHERE q.user_id = $1 GROUP BY 1`, u.ID)
 	if err != nil {
@@ -137,6 +139,26 @@ func myStats(w http.ResponseWriter, r *http.Request) {
 	}
 	rows.Close()
 	sort.Slice(byType, func(i, j int) bool { return byType[i]["accuracy"].(int) < byType[j]["accuracy"].(int) })
+
+	// точность по уровням сложности ЕНТ (A–D)
+	byLevel := []map[string]any{}
+	rows, err = db.Query(ctx, `
+		SELECT (q.questions->a.idx->>'level')::int, count(*), avg(a.correct::int)
+		FROM quiz_answers a JOIN quizzes q ON q.id = a.quiz_id
+		WHERE q.user_id = $1 AND q.questions->a.idx->>'type' = 'ent' GROUP BY 1 ORDER BY 1`, u.ID)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	for rows.Next() {
+		var lv, n int
+		var acc float64
+		rows.Scan(&lv, &n, &acc)
+		if lv >= 1 && lv <= 4 {
+			byLevel = append(byLevel, map[string]any{"level": levelLetter[lv], "answers": n, "accuracy": int(acc*100 + 0.5)})
+		}
+	}
+	rows.Close()
 
 	// последние квизы, средний результат, серия дней подряд
 	var avgCorrect *float64
@@ -161,6 +183,39 @@ func myStats(w http.ResponseWriter, r *http.Request) {
 	dayRows.Close()
 	streak, best := dayStreaks(days, time.Now().In(almaty()))
 
+	// активность за последние 7 дней (по времени Алматы), для графика на главной
+	activity := []map[string]any{}
+	today := time.Now().In(almaty())
+	counts := map[string]int{}
+	actRows, err := db.Query(ctx, `
+		SELECT ((finished_at AT TIME ZONE 'Asia/Almaty')::date)::text, count(*) FROM quizzes
+		WHERE user_id = $1 AND status <> 'active' AND finished_at > now() - interval '8 days' GROUP BY 1`, u.ID)
+	if err != nil {
+		serverError(w, err)
+		return
+	}
+	for actRows.Next() {
+		var d string
+		var n int
+		actRows.Scan(&d, &n)
+		counts[d] = n
+	}
+	actRows.Close()
+	for i := 6; i >= 0; i-- {
+		d := today.AddDate(0, 0, -i)
+		activity = append(activity, map[string]any{"date": d.Format("2006-01-02"), "weekday": int(d.Weekday()), "games": counts[d.Format("2006-01-02")]})
+	}
+
+	// точность по всем ответам
+	var totalAnswers int
+	var accAll *float64
+	db.QueryRow(ctx, `SELECT count(*), avg(a.correct::int) FROM quiz_answers a JOIN quizzes q ON q.id = a.quiz_id WHERE q.user_id = $1`, u.ID).
+		Scan(&totalAnswers, &accAll)
+	accuracy := 0
+	if accAll != nil {
+		accuracy = int(*accAll*100 + 0.5)
+	}
+
 	var weekGames int
 	db.QueryRow(ctx, `SELECT count(*) FROM quizzes WHERE user_id = $1 AND status <> 'active' AND finished_at > now() - interval '7 days'`, u.ID).Scan(&weekGames)
 
@@ -173,8 +228,8 @@ func myStats(w http.ResponseWriter, r *http.Request) {
 		avg = *avgCorrect
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"by_type": byType, "avg_correct_last5": avg, "day_streak": streak, "best_day_streak": best,
-		"games_week": weekGames, "rating_place": place,
+		"by_type": byType, "by_level": byLevel, "avg_correct_last5": avg, "day_streak": streak, "best_day_streak": best,
+		"games_week": weekGames, "rating_place": place, "activity": activity, "answers": totalAnswers, "accuracy": accuracy,
 	})
 }
 

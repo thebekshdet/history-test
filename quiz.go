@@ -73,7 +73,10 @@ func newQuizID() string {
 func quizStart(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	var in struct {
-		Mode string `json:"mode"`
+		Mode    string `json:"mode"`
+		Lang    string `json:"lang"`    // kk, ru, en (по умолчанию ru)
+		Section string `json:"section"` // ancient, medieval, modern или пусто = все
+		Level   int    `json:"level"`   // 1..4 = A..D, 0 = смесь; в ранговом игнорируется
 	}
 	if !readJSON(w, r, &in) {
 		return
@@ -81,6 +84,16 @@ func quizStart(w http.ResponseWriter, r *http.Request) {
 	if in.Mode != "practice" && in.Mode != "ranked" {
 		apiError(w, http.StatusBadRequest, "mode: practice или ranked")
 		return
+	}
+	if in.Lang == "" {
+		in.Lang = "ru"
+	}
+	if !langs[in.Lang] || (in.Section != "" && !sections[in.Section]) || in.Level < 0 || in.Level > 4 {
+		apiError(w, http.StatusBadRequest, "lang: kk|ru|en, section: ancient|medieval|modern, level: 0..4")
+		return
+	}
+	if in.Mode == "ranked" {
+		in.Section, in.Level = "", 0 // ранговый для всех одинаковый: все разделы, сложность растёт
 	}
 	ctx := r.Context()
 	if err := abandonStaleQuizzes(ctx); err != nil {
@@ -112,7 +125,7 @@ func quizStart(w http.ResponseWriter, r *http.Request) {
 	if in.Mode == "ranked" {
 		n = rankedQuestions
 	}
-	qs := buildQuiz(n)
+	qs := mixQuiz(n, in.Lang, in.Section, in.Level, in.Mode == "ranked")
 	raw, _ := json.Marshal(qs)
 	id := newQuizID()
 	var ratingBefore *int

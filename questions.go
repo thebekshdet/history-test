@@ -133,7 +133,7 @@ type Option struct {
 
 // Question хранится в базе целиком; клиенту уходит только Public().
 type Question struct {
-	Type    string   `json:"type"` // order, year, ruler, map
+	Type    string   `json:"type"` // order, year, ruler, map, ent (банк ЕНТ)
 	Prompt  string   `json:"prompt"`
 	Hint    string   `json:"hint,omitempty"`
 	Options []Option `json:"options,omitempty"`
@@ -143,6 +143,8 @@ type Question struct {
 	Source  string   `json:"source"`  // id события/правления: для разбора после квиза
 	Explain string   `json:"explain"` // что показать после ответа
 	Limit   int      `json:"limit_sec"`
+	Level   int      `json:"level,omitempty"`   // 1..4 = A..D, только у ЕНТ
+	Section string   `json:"section,omitempty"` // ancient, medieval, modern
 }
 
 type PublicQuestion struct {
@@ -153,10 +155,13 @@ type PublicQuestion struct {
 	Hint    string   `json:"hint,omitempty"`
 	Options []Option `json:"options,omitempty"`
 	Limit   int      `json:"limit_sec"`
+	Level   int      `json:"level,omitempty"`
+	Section string   `json:"section,omitempty"`
 }
 
 func (q Question) Public(idx, total int) PublicQuestion {
-	return PublicQuestion{Index: idx, Total: total, Type: q.Type, Prompt: q.Prompt, Hint: q.Hint, Options: q.Options, Limit: q.Limit}
+	return PublicQuestion{Index: idx, Total: total, Type: q.Type, Prompt: q.Prompt, Hint: q.Hint, Options: q.Options,
+		Limit: q.Limit, Level: q.Level, Section: q.Section}
 }
 
 func optID() string { return strconv.FormatUint(rand.Uint64()>>16, 36) }
@@ -275,7 +280,7 @@ func distanceKm(lat1, lng1, lat2, lng2 float64) float64 {
 const mapCorrectKm = 300 // ближе — ответ засчитан как верный
 
 // scoreAnswer считает очки за один ответ.
-//   - верный ответ: 100;
+//   - верный ответ: 100 (ЕНТ: уровень A 100, B 120, C 150, D 200);
 //   - скорость: до +50, линейно от времени (мгновенно = 50, в конце лимита = 0);
 //   - серия верных подряд: +10 за каждый, максимум +50;
 //   - карта: 0..100 по расстоянию (каждые 20 км минус очко) плюс те же бонусы, если ≤ 300 км.
@@ -293,7 +298,14 @@ func scoreAnswer(q Question, correct bool, km float64, ms int, streakBefore int)
 	if !correct {
 		return 0
 	}
-	return 100 + speedBonus(q, ms) + streakBonus(streakBefore)
+	return basePoints(q) + speedBonus(q, ms) + streakBonus(streakBefore)
+}
+
+func basePoints(q Question) int {
+	if q.Type == "ent" && q.Level >= 1 && q.Level <= 4 {
+		return []int{0, 100, 120, 150, 200}[q.Level]
+	}
+	return 100
 }
 
 func speedBonus(q Question, ms int) int {

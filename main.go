@@ -35,6 +35,7 @@ var db *pgxpool.Pool
 func main() {
 	fetchDataIfMissing("data")
 	loadData("data")
+	loadBank()
 
 	dbURL := envOr("DATABASE_URL", defaultDBURL)
 	ctx := context.Background()
@@ -83,6 +84,7 @@ func routes(adminPath string) http.Handler {
 	mux.HandleFunc("GET /api/eras", erasList)
 	mux.HandleFunc("GET /api/eras/{id}", eraDetail)
 	mux.HandleFunc("GET /api/map/events", mapEvents)
+	mux.HandleFunc("GET /api/bank", bankStats)
 
 	// квизы
 	mux.HandleFunc("POST /api/quiz/start", requireUser(rateLimited(quizLimiter, quizStart)))

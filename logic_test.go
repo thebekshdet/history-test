@@ -214,3 +214,60 @@ func TestEras(t *testing.T) {
 		t.Errorf("событий почти нет: %d из %d", withEvents, len(kzStates))
 	}
 }
+
+func TestEntBank(t *testing.T) {
+	loadBank()
+	if len(bank) < 590 {
+		t.Fatalf("в банке %d вопросов", len(bank))
+	}
+	for _, b := range bank {
+		for _, l := range []string{"kk", "ru", "en"} {
+			if b.Q.In(l) == "" || b.A.In(l) == "" {
+				t.Fatalf("%s: нет текста на %s", b.ID, l)
+			}
+			for _, w := range b.Wrong {
+				if w.In(l) == "" || w.In(l) == b.A.In(l) {
+					t.Fatalf("%s: плохой неверный вариант на %s: %q", b.ID, l, w.In(l))
+				}
+			}
+		}
+	}
+	for _, lang := range []string{"kk", "ru", "en"} {
+		qs := buildEntQuiz(10, lang, "", 0, true)
+		if len(qs) != 10 {
+			t.Fatalf("ранговый: %d вопросов", len(qs))
+		}
+		seen := map[string]bool{}
+		for i, q := range qs {
+			if seen[q.Source] {
+				t.Fatal("повтор вопроса", q.Source)
+			}
+			seen[q.Source] = true
+			if q.Level != rankedLevels[i] {
+				t.Fatalf("вопрос %d: уровень %d, ждали %d", i, q.Level, rankedLevels[i])
+			}
+			found := false
+			for _, o := range q.Options {
+				found = found || o.ID == q.Answer
+			}
+			if len(q.Options) != 4 || !found {
+				t.Fatal("варианты без верного ответа")
+			}
+		}
+	}
+	for _, s := range []string{"ancient", "medieval", "modern"} {
+		for lv := 1; lv <= 4; lv++ {
+			for _, q := range buildEntQuiz(10, "en", s, lv, false) {
+				if q.Section != s || q.Level != lv {
+					t.Fatalf("фильтр %s/%d вернул %s/%d", s, lv, q.Section, q.Level)
+				}
+			}
+		}
+	}
+	if got := len(mixQuiz(10, "ru", "", 0, false)); got != 10 {
+		t.Fatalf("смешанный квиз: %d вопросов", got)
+	}
+	if basePoints(Question{Type: "ent", Level: 4}) != 200 || basePoints(Question{Type: "year"}) != 100 {
+		t.Fatal("очки за уровень")
+	}
+}

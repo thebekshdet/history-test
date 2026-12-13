@@ -357,8 +357,9 @@ func logout(w http.ResponseWriter, r *http.Request) {
 func me(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	var games, rg, rw, best int
-	db.QueryRow(r.Context(), `SELECT games, ranked_games, ranked_wins, best_streak FROM users WHERE id = $1`, u.ID).
-		Scan(&games, &rg, &rw, &best)
+	var created time.Time
+	db.QueryRow(r.Context(), `SELECT games, ranked_games, ranked_wins, best_streak, created_at FROM users WHERE id = $1`, u.ID).
+		Scan(&games, &rg, &rw, &best, &created)
 	unlocked, err := unlockedAchievements(r.Context(), u.ID)
 	if err != nil {
 		serverError(w, err)
@@ -367,6 +368,7 @@ func me(w http.ResponseWriter, r *http.Request) {
 	p := profile(u)
 	p["stats"] = map[string]int{"games": games, "ranked_games": rg, "ranked_wins": rw, "best_streak": best}
 	p["achievements"] = unlocked
+	p["created_at"] = created
 	writeJSON(w, http.StatusOK, p)
 }
 
