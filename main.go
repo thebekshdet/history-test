@@ -50,6 +50,9 @@ func main() {
 	if err = createTables(ctx); err != nil {
 		log.Fatal("не получилось создать таблицы: ", err)
 	}
+	if err = loadCustomBank(ctx); err != nil {
+		log.Fatal("не получилось загрузить вопросы из базы: ", err)
+	}
 	if err = seedAdmin(ctx); err != nil {
 		log.Fatal("не получилось создать админа: ", err)
 	}
@@ -79,6 +82,7 @@ func routes(adminPath string) http.Handler {
 	mux.HandleFunc("POST /api/auth/logout", logout)
 	mux.HandleFunc("GET /api/me", requireUser(me))
 	mux.HandleFunc("GET /api/me/stats", requireUser(myStats))
+	mux.HandleFunc("POST /api/reports", requireUser(createUserReport))
 
 	// учебные материалы
 	mux.HandleFunc("GET /api/eras", erasList)
@@ -121,8 +125,16 @@ func routes(adminPath string) http.Handler {
 	mux.HandleFunc("POST /api/admin/users/{id}/ban", requireAdmin(adminBan))
 	mux.HandleFunc("POST /api/admin/users/{id}/role", requireAdmin(adminRole))
 	mux.HandleFunc("POST /api/admin/users/{id}/reset-rating", requireAdmin(adminResetRating))
+	mux.HandleFunc("POST /api/admin/users/{id}/kick", requireAdmin(adminKick))
+	mux.HandleFunc("POST /api/admin/users/{id}/rating", requireAdmin(adminAdjustRating))
+	mux.HandleFunc("POST /api/admin/users/{id}/points", requireAdmin(adminAdjustPoints))
 	mux.HandleFunc("GET /api/admin/flags", requireAdmin(adminFlags))
 	mux.HandleFunc("POST /api/admin/flags/{id}/resolve", requireAdmin(adminResolveFlag))
+	mux.HandleFunc("GET /api/admin/reports", requireAdmin(adminReports))
+	mux.HandleFunc("POST /api/admin/reports/{id}/resolve", requireAdmin(adminResolveReport))
+	mux.HandleFunc("GET /api/admin/questions", requireAdmin(adminQuestions))
+	mux.HandleFunc("POST /api/admin/questions", requireAdmin(adminAddQuestions))
+	mux.HandleFunc("DELETE /api/admin/questions/{id}", requireAdmin(adminDeleteQuestion))
 	mux.HandleFunc("GET /api/admin/quizzes", requireAdmin(adminQuizzes))
 	mux.HandleFunc("GET /api/admin/log", requireAdmin(adminLog))
 
@@ -225,7 +237,7 @@ func securityHeaders(next http.Handler) http.Handler {
 // поэтому чужая страница не сделает действие от имени вошедшего игрока.
 func csrfGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/") {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && strings.HasPrefix(r.URL.Path, "/api/") {
 			if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 				apiError(w, http.StatusUnsupportedMediaType, "нужен Content-Type: application/json")
 				return

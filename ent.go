@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sync"
 )
 
 //go:embed questions/bank.json
@@ -23,15 +24,26 @@ type Tr struct {
 func (t Tr) In(lang string) string {
 	switch lang {
 	case "kk":
-		return t.KK
+		if t.KK != "" {
+			return t.KK
+		}
 	case "en":
-		return t.EN
+		if t.EN != "" {
+			return t.EN
+		}
 	}
-	return t.RU
+	if t.RU != "" {
+		return t.RU
+	}
+	if t.KK != "" {
+		return t.KK
+	}
+	return t.EN
 }
 
 type BankQ struct {
 	ID      string `json:"id"`
+	Lang    string `json:"lang,omitempty"`
 	Section string `json:"section"` // ancient, medieval, modern
 	Level   int    `json:"level"`   // 1..4 = A..D
 	Kind    string `json:"kind"`
@@ -41,6 +53,7 @@ type BankQ struct {
 }
 
 var bank []BankQ
+var bankMu sync.RWMutex
 
 var (
 	langs       = map[string]bool{"kk": true, "ru": true, "en": true}
@@ -58,6 +71,12 @@ func loadBank() {
 		}
 	}
 	indexBank()
+}
+
+func bankSnapshot() []BankQ {
+	bankMu.RLock()
+	defer bankMu.RUnlock()
+	return append([]BankQ(nil), bank...)
 }
 
 // entLimit — секунды на вопрос: длинные ответы и высокий уровень требуют больше времени на чтение.
@@ -85,9 +104,14 @@ func entQuestion(b BankQ, lang string) Question {
 }
 
 // entFilter — вопросы банка, подходящие под раздел и уровень (0 = любые).
-func entFilter(section string, level int) []BankQ {
+// Вопросы админа есть только на одном языке: они попадают лишь в тесты на этом языке
+// (lang == "" — только вопросы с переводом на все три языка, для общих турниров).
+func entFilter(section string, level int, lang string) []BankQ {
 	var out []BankQ
-	for _, b := range bank {
+	for _, b := range bankSnapshot() {
+		if b.Lang != "" && b.Lang != lang {
+			continue
+		}
 		if (section == "" || b.Section == section) && (level == 0 || b.Level == level) {
 			out = append(out, b)
 		}
@@ -103,7 +127,7 @@ var rankedLevels = []int{1, 1, 2, 2, 2, 3, 3, 3, 4, 4}
 func buildEntQuiz(n int, lang, section string, level int, ranked bool) []Question {
 	used := map[string]bool{}
 	pick := func(lv int) (BankQ, bool) {
-		pool := entFilter(section, lv)
+		pool := entFilter(section, lv, lang)
 		shuffle(pool)
 		for _, b := range pool {
 			if !used[b.ID] {
@@ -151,8 +175,9 @@ func bankStats(w http.ResponseWriter, r *http.Request) {
 		Level   string `json:"level"`
 		Count   int    `json:"count"`
 	}
+	items := bankSnapshot()
 	counts := map[[2]any]int{}
-	for _, b := range bank {
+	for _, b := range items {
 		counts[[2]any{b.Section, b.Level}]++
 	}
 	var out []cell
@@ -161,5 +186,5 @@ func bankStats(w http.ResponseWriter, r *http.Request) {
 			out = append(out, cell{s, levelLetter[lv], counts[[2]any{s, lv}]})
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"total": len(bank), "cells": out, "langs": []string{"kk", "ru", "en"}})
+	writeJSON(w, http.StatusOK, map[string]any{"total": len(items), "cells": out, "langs": []string{"kk", "ru", "en"}})
 }

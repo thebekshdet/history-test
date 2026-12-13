@@ -89,6 +89,32 @@ func createTables(ctx context.Context) error {
 		created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 	);
 
+	CREATE TABLE IF NOT EXISTS user_reports (
+		id                 BIGSERIAL PRIMARY KEY,
+		reporter_id        BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		reported_user_id   BIGINT REFERENCES users(id) ON DELETE SET NULL,
+		kind               TEXT NOT NULL CHECK (kind IN ('cheater','bug')),
+		message            TEXT NOT NULL,
+		status             TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','reviewed')),
+		created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+		resolved_at        TIMESTAMPTZ
+	);
+	CREATE INDEX IF NOT EXISTS user_reports_open ON user_reports (created_at DESC) WHERE status = 'open';
+
+	CREATE TABLE IF NOT EXISTS custom_questions (
+		id          BIGSERIAL PRIMARY KEY,
+		lang        TEXT NOT NULL CHECK (lang IN ('kk','ru','en')),
+		section     TEXT NOT NULL CHECK (section IN ('ancient','medieval','modern')),
+		level       INT NOT NULL CHECK (level BETWEEN 1 AND 4),
+		question    TEXT NOT NULL,
+		answer      TEXT NOT NULL,
+		wrong1      TEXT NOT NULL,
+		wrong2      TEXT NOT NULL,
+		wrong3      TEXT NOT NULL,
+		created_by  BIGINT REFERENCES users(id) ON DELETE SET NULL,
+		created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+	);
+
 	-- режим ЕНТ, дуэли и турниры (добавлены позже: ALTER для уже созданной базы)
 	ALTER TABLE quizzes DROP CONSTRAINT IF EXISTS quizzes_mode_check;
 	ALTER TABLE quizzes ADD CONSTRAINT quizzes_mode_check CHECK (mode IN ('practice','ranked','exam','duel','tournament'));

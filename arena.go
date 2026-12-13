@@ -51,7 +51,7 @@ func ladder(levels []int) []BankQ {
 	used := map[string]bool{}
 	var out []BankQ
 	for _, lv := range levels {
-		pool := entFilter("", lv)
+		pool := entFilter("", lv, "")
 		shuffle(pool)
 		for _, b := range pool {
 			if !used[b.ID] {
@@ -77,7 +77,10 @@ func idsOf(list []BankQ) []string {
 func questionsFromIDs(ids []string, lang string) []Question {
 	qs := make([]Question, 0, len(ids))
 	for _, id := range ids {
-		if b, ok := bankByID[id]; ok {
+		bankMu.RLock()
+		b, ok := bankByID[id]
+		bankMu.RUnlock()
+		if ok {
 			qs = append(qs, entQuestion(b, lang))
 		}
 	}
@@ -85,10 +88,36 @@ func questionsFromIDs(ids []string, lang string) []Question {
 }
 
 func indexBank() {
+	bankMu.Lock()
+	defer bankMu.Unlock()
 	bankByID = make(map[string]BankQ, len(bank))
 	for _, b := range bank {
 		bankByID[b.ID] = b
 	}
+}
+
+// removeBankQuestion убирает вопрос из выдачи. В bankByID он остаётся,
+// чтобы уже начатые тесты с этим вопросом доиграли и показали разбор.
+func removeBankQuestion(id string) {
+	bankMu.Lock()
+	defer bankMu.Unlock()
+	out := bank[:0:0]
+	for _, b := range bank {
+		if b.ID != id {
+			out = append(out, b)
+		}
+	}
+	bank = out
+}
+
+func addBankQuestion(q BankQ) {
+	bankMu.Lock()
+	defer bankMu.Unlock()
+	bank = append(bank, q)
+	if bankByID == nil {
+		bankByID = make(map[string]BankQ)
+	}
+	bankByID[q.ID] = q
 }
 
 // insertQuiz создаёт квиз игрока. tx может быть nil.

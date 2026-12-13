@@ -81,7 +81,7 @@ func adminStats(w http.ResponseWriter, r *http.Request) {
 // GET /api/admin/users?q=часть_логина
 func adminUsers(w http.ResponseWriter, r *http.Request) {
 	rows, err := db.Query(r.Context(), `
-		SELECT u.id, u.username, u.role, u.rating, u.points, u.games, u.ranked_games, u.banned, u.created_at,
+		SELECT u.id, u.username, u.role, u.rating, u.points, u.games, u.ranked_games, u.banned, u.created_at, u.duel_rating, u.tour_rating,
 		       (SELECT count(*) FROM cheat_flags f WHERE f.user_id = u.id AND f.resolved IS NULL)
 		FROM users u WHERE u.username ILIKE '%' || $1 || '%'
 		ORDER BY u.created_at DESC LIMIT 100`, r.URL.Query().Get("q"))
@@ -94,14 +94,14 @@ func adminUsers(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var id int64
 		var name, role string
-		var rating, games, rg, flags int
+		var rating, games, rg, flags, duel, tour int
 		var points int64
 		var banned bool
 		var created time.Time
-		rows.Scan(&id, &name, &role, &rating, &points, &games, &rg, &banned, &created, &flags)
+		rows.Scan(&id, &name, &role, &rating, &points, &games, &rg, &banned, &created, &duel, &tour, &flags)
 		list = append(list, map[string]any{"id": id, "username": name, "role": role, "rating": rating,
 			"rank": rankFor(rating).Name, "points": points, "games": games, "ranked_games": rg,
-			"banned": banned, "created_at": created, "open_flags": flags})
+			"banned": banned, "created_at": created, "open_flags": flags, "duel_rating": duel, "tour_rating": tour})
 	}
 	writeJSON(w, http.StatusOK, list)
 }

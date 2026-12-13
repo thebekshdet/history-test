@@ -432,6 +432,21 @@ func profile(u *User) map[string]any {
 // seedAdmin создаёт или повышает админа из переменных ADMIN_USER и ADMIN_PASSWORD.
 // Пароль админа не хранится в коде.
 func seedAdmin(ctx context.Context) error {
+	// ADMIN_USERS=Bek,other — повысить уже зарегистрированные аккаунты, пароль не нужен.
+	for _, n := range strings.Split(os.Getenv("ADMIN_USERS"), ",") {
+		if n = strings.TrimSpace(n); n == "" {
+			continue
+		}
+		tag, err := db.Exec(ctx, `UPDATE users SET role = 'admin' WHERE lower(username) = lower($1)`, n)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() > 0 {
+			log.Println("админ из ADMIN_USERS:", n)
+		} else {
+			log.Println("ADMIN_USERS: аккаунта нет, сначала зарегистрируйся:", n)
+		}
+	}
 	name, pw := os.Getenv("ADMIN_USER"), os.Getenv("ADMIN_PASSWORD")
 	if name == "" || pw == "" {
 		log.Println("ADMIN_USER/ADMIN_PASSWORD не заданы: новый админ не создаётся")

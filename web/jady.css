@@ -92,6 +92,7 @@
 .map-layout{display:grid;grid-template-columns:1fr 300px;gap:14px}.bigmap.tall{height:560px}.map-side{max-height:560px;overflow:auto}.map-title{font:700 16px var(--display);margin:6px 0 8px}
 .legend{display:grid;gap:6px;margin-top:12px}.legend-row{display:flex;gap:9px;align-items:flex-start;text-align:left;border:1px solid var(--line);background:#faf9f5;border-radius:8px;padding:8px;cursor:pointer}.legend-row i{flex:0 0 12px;height:12px;border-radius:3px;margin-top:2px}.legend-row b{display:block;font-size:10px}.legend-row small{font-size:9px;color:#8f8d82}
 .terr-label{background:rgba(255,254,250,.82);border:0;box-shadow:none;font:700 10px var(--display);color:#3b3c34;padding:2px 6px;border-radius:5px}.terr-label:before{display:none}
+.report-btn{padding:8px 11px;font-size:10px}.report-card{max-width:520px;width:min(520px,100%);text-align:left}.report-card h2{text-align:center}.report-card>p{text-align:center}.report-card textarea{width:100%;min-height:120px;padding:11px 13px;border:1px solid var(--line);border-radius:8px;background:var(--white);font:inherit;font-size:12px;color:var(--ink);resize:vertical}.report-card select{font:inherit;font-size:13px;padding:11px 13px;border-radius:8px;border:1px solid var(--line);background:var(--white);color:var(--ink)}
 @media(max-width:900px){.map-layout{grid-template-columns:1fr}.bigmap.tall{height:420px}.map-side{max-height:none}}
 
 .lect-layout{display:grid;grid-template-columns:1fr 320px;gap:14px;align-items:start}.lect-text h3{font:700 15px var(--display);margin:18px 0 6px}.lect-text h3:first-child{margin-top:0}.lect-text p{font-size:13px;line-height:1.75;margin:0}.lect-side{display:grid;gap:12px}.lect-side h3{font:700 13px var(--display);margin:0 0 10px}.lect-def{padding:7px 0;border-top:1px solid var(--line)}.lect-def b{display:block;font-size:11px}.lect-def small{font-size:10px;color:#8f8d82}
@@ -99,3 +100,17 @@
 .lect-list{display:grid;gap:8px;margin-bottom:22px}.lect-row{display:flex;gap:14px;align-items:center;padding:12px 16px;color:inherit;text-decoration:none}.lect-row:hover{border-color:#c6a75c}.lect-n{font:700 20px var(--display);color:#c6a75c;min-width:30px}.lect-main{flex:1;display:grid;gap:2px}.lect-main small{font-size:10px;color:#a1894f;font-weight:700}.lect-main b{font-size:13px}.lect-go{font-size:11px;font-weight:700;white-space:nowrap}.lect-nav{display:flex;justify-content:space-between;gap:10px;margin:22px 0}
 @media(max-width:600px){.lect-go{display:none}.lect-main .tiny{display:none}}
 .era-date{display:block;font-size:10px;font-weight:700;color:#a1894f;margin-bottom:4px}
+
+.adm-tabs{margin:18px 0 16px}.adm-tabs .badge{font-style:normal;background:#c0563f;color:#fff;border-radius:9px;padding:1px 6px;font-size:9px;margin-left:4px}
+.adm-search{display:flex;gap:8px;margin-bottom:12px}.adm-search input{flex:1}
+.adm-list{display:grid;gap:10px;margin-bottom:20px}.adm-user,.adm-req{padding:14px 16px;display:grid;gap:10px}.adm-user.banned{opacity:.7;border-color:#e0b3a8}
+.adm-user-head{display:flex;gap:10px;align-items:center}.adm-user-head small{display:block;font-size:10px;color:#8f8d82}
+.adm-nums{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.adm-nums span{background:#faf9f5;border:1px solid var(--line);border-radius:8px;padding:7px 9px;font-size:9px;color:#8f8d82}.adm-nums b{display:block;font-size:14px;color:#2f302a}
+.adm-edit{display:flex;gap:8px;flex-wrap:wrap}.adm-edit select{flex:1 1 170px}.adm-edit input{flex:1 1 120px}
+.tag.bad{background:#f6e1dc;color:#a8432f}.tag.warn{background:#f6eed8;color:#8a6a1f}
+.danger-btn{border:1px solid #c0563f;background:#c0563f;color:#fff;border-radius:9px;padding:9px 14px;font-weight:700;font-size:11px;cursor:pointer}
+.adm-req-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.adm-req-head small{font-size:10px;color:#8f8d82}.adm-req p{margin:0;font-size:12px;line-height:1.6;white-space:pre-wrap}
+.adm-h{font:700 14px var(--display);margin:0 0 10px}.adm-picks{display:flex;gap:16px;flex-wrap:wrap}.adm-picks small{display:block;font-size:9px;font-weight:700;color:#8f8d82;margin-bottom:5px}
+.adm-txt{width:100%;min-height:150px;margin:10px 0;padding:10px;border:1px solid var(--line);border-radius:9px;font:12px ui-monospace,monospace;background:#fffefa}
+.field textarea{font:inherit;font-size:13px;padding:11px 13px;border-radius:8px;border:1px solid var(--line);background:var(--white);color:var(--ink);min-height:80px;resize:vertical}.field textarea,.field input{width:100%;box-sizing:border-box}
+@media(max-width:700px){.adm-nums{grid-template-columns:repeat(2,1fr)}}

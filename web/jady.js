@@ -25,6 +25,30 @@ async function api(method, url, body) {
 let toastTimer;
 function toast(msg, ms = 2800) { const t = $('toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), ms); }
 
+$('reportBtn').addEventListener('click', () => {
+  $('reportForm').reset();
+  $('reportTargetField').hidden = $('reportKind').value !== 'cheater';
+  $('reportModal').hidden = false;
+});
+$('reportKind').addEventListener('change', () => { $('reportTargetField').hidden = $('reportKind').value !== 'cheater'; });
+$('reportCancel').addEventListener('click', () => { $('reportModal').hidden = true; });
+$('reportModal').addEventListener('click', e => { if (e.target === $('reportModal')) $('reportModal').hidden = true; });
+$('reportForm').addEventListener('submit', async e => {
+  e.preventDefault();
+  const send = $('reportSend');
+  send.disabled = true;
+  try {
+    await api('POST', '/api/reports', {
+      kind: $('reportKind').value,
+      target: $('reportTarget').value.trim(),
+      message: $('reportMessage').value.trim(),
+    });
+    $('reportModal').hidden = true;
+    toast('Сообщение отправлено администраторам');
+  } catch (err) { toast(err.message); }
+  finally { send.disabled = false; }
+});
+
 const prefs = Object.assign({ timer: true, sound: false, lang: 'ru' }, JSON.parse(localStorage.getItem('jady.prefs') || '{}'));
 const savePrefs = () => localStorage.setItem('jady.prefs', JSON.stringify(prefs));
 
@@ -90,6 +114,7 @@ function shell() {
   $('sideAvatar').innerHTML = $('topAvatar').innerHTML = initial(me.username);
   $('sideName').textContent = me.username;
   $('sideRank').textContent = `${me.rank.icon} ${me.rank.name} · ${num(me.rating)}`;
+  $('adminBtn').hidden = $('navAdmin').hidden = me.role !== 'admin';
 }
 
 /* ---------- главная ---------- */
@@ -868,6 +893,94 @@ async function lecture(id) {
 }
 app.addEventListener('click', e => { const m = e.target.closest('[data-lect-map]'); if (m) mapPeriod = m.dataset.lectMap; });
 
+/* ---------- админ-панель (только для role = admin; сервер всё равно проверяет роль) ---------- */
+let admTab = 'users', admQ = '', admPick = { lang: 'ru', section: 'ancient', level: 1 };
+const fmtDT = t => new Date(t).toLocaleString(uiLocale(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+async function admin() {
+  if (me.role !== 'admin') { location.hash = '#home'; return ''; }
+  const [st, reports, flags] = await Promise.all([api('GET', '/api/admin/stats'), api('GET', '/api/admin/reports'), api('GET', '/api/admin/flags')]);
+  const reqN = reports.length + flags.length;
+  let body = '';
+  if (admTab === 'users') {
+    const users = await api('GET', '/api/admin/users?q=' + encodeURIComponent(admQ));
+    body = `<div class="adm-search"><input id="admQ" class="date-input" placeholder="Поиск по логину" value="${esc(admQ)}"><button class="secondary-btn" id="admFind">Найти</button></div>
+    <div class="adm-list">${users.map(u => `<div class="card adm-user ${u.banned ? 'banned' : ''}" data-uid="${u.id}">
+      <div class="adm-user-head"><span class="leader-avatar">${initial(u.username)}</span><div><b>${esc(u.username)}</b>${u.role === 'admin' ? ' <span class="tag">АДМИН</span>' : ''}${u.banned ? ' <span class="tag bad">БАН</span>' : ''}${u.open_flags ? ` <span class="tag warn">⚠ ${u.open_flags}</span>` : ''}<small>с ${esc(new Date(u.created_at).toLocaleDateString(uiLocale()))} · игр: ${u.games}</small></div></div>
+      <div class="adm-nums"><span>Ранговый<b>${num(u.rating)}</b></span><span>Дуэли<b>${num(u.duel_rating)}</b></span><span>Турниры<b>${num(u.tour_rating)}</b></span><span>Очки<b>${num(u.points)}</b></span></div>
+      ${u.id === me.id ? '<small class="muted">Это ты</small>' : `<div class="adm-edit"><select class="date-input" data-f="kind"><option value="rating">Ранговый рейтинг</option><option value="duel">Рейтинг дуэлей</option><option value="tournament">Рейтинг турниров</option><option value="points">Очки</option></select><input class="date-input" data-f="delta" type="number" placeholder="+100 или −100"><button class="secondary-btn" data-adm="adjust">Применить</button></div>
+      <div class="row wrap"><button class="secondary-btn" data-adm="kick">Выгнать</button><button class="${u.banned ? 'secondary-btn' : 'danger-btn'}" data-adm="${u.banned ? 'unban' : 'ban'}">${u.banned ? 'Разбанить' : 'Забанить'}</button><button class="secondary-btn" data-adm="role" data-role="${u.role === 'admin' ? 'player' : 'admin'}">${u.role === 'admin' ? 'Снять админа' : 'Сделать админом'}</button></div>`}
+    </div>`).join('') || '<div class="empty">Никого не найдено.</div>'}</div>`;
+  } else if (admTab === 'requests') {
+    body = `<div class="section-head"><h2>Жалобы и баги</h2><small class="muted">${reports.length}</small></div>
+    <div class="adm-list">${reports.map(r => `<div class="card adm-req" data-rid="${r.id}" ${r.target_id ? `data-uid="${r.target_id}"` : ''}><div class="adm-req-head"><span class="tag ${r.kind === 'cheater' ? 'bad' : 'warn'}">${r.kind === 'cheater' ? 'ЧИТЕР' : 'БАГ'}</span><small>от <b>${esc(r.reporter)}</b>${r.target ? ` на <b>${esc(r.target)}</b>` : ''} · ${fmtDT(r.created_at)}</small></div><p>${esc(r.message)}</p>
+      <div class="row wrap">${r.target_id ? '<button class="danger-btn" data-adm="ban">Забанить</button><button class="secondary-btn" data-adm="kick">Выгнать</button>' : ''}<button class="primary-btn" data-adm="resolve-report">Разобрано</button></div></div>`).join('') || '<div class="empty">Новых жалоб нет.</div>'}</div>
+    <div class="section-head"><h2>Античит</h2><small class="muted">${flags.length}</small></div>
+    <div class="adm-list">${flags.map(f => `<div class="card adm-req" data-fid="${f.id}"><div class="adm-req-head"><span class="tag warn">АВТО</span><small><b>${esc(f.username)}</b> · ${esc(f.mode || '')} ${f.correct != null ? `· ${f.correct}/${f.total}` : ''} · ${fmtDT(f.created_at)}</small></div><p>${esc(f.reason)}</p>
+      <div class="row wrap"><button class="secondary-btn" data-adm="flag" data-act="dismiss">Ложная тревога</button><button class="secondary-btn" data-adm="flag" data-act="revert">Отменить очки</button><button class="danger-btn" data-adm="flag" data-act="ban">Отменить и забанить</button></div></div>`).join('') || '<div class="empty">Подозрительных игр нет.</div>'}</div>`;
+  } else {
+    const qs = await api('GET', '/api/admin/questions');
+    const secs = [['ancient', 'Древность'], ['medieval', 'Средние века'], ['modern', 'Новое время']];
+    body = `<section class="card card-pad"><h3 class="adm-h">Куда добавить</h3>
+      <div class="adm-picks"><div><small>ЯЗЫК</small>${seg('admLang', LANGS, admPick.lang)}</div><div><small>РАЗДЕЛ</small>${seg('admSec', secs, admPick.section)}</div><div><small>СЛОЖНОСТЬ</small>${seg('admLvl', [[1, 'A'], [2, 'B'], [3, 'C'], [4, 'D']], admPick.level)}</div></div></section>
+    <div class="columns">
+      <section class="card card-pad"><h3 class="adm-h">Написать вопрос</h3>
+        <label class="field"><span>ВОПРОС</span><textarea id="aqQ" maxlength="500"></textarea></label>
+        <label class="field"><span>ПРАВИЛЬНЫЙ ОТВЕТ</span><input id="aqA" maxlength="500"></label>
+        <label class="field"><span>НЕПРАВИЛЬНЫЕ ВАРИАНТЫ</span><input id="aqW1" maxlength="500"><input id="aqW2" maxlength="500" style="margin-top:6px"><input id="aqW3" maxlength="500" style="margin-top:6px"></label>
+        <button class="primary-btn" id="aqSave">Добавить вопрос</button></section>
+      <section class="card card-pad"><h3 class="adm-h">Из TXT-файла</h3>
+        <p class="small muted">Одна строка — один вопрос:<br><code>Вопрос | Правильный | Неверный 1 | Неверный 2 | Неверный 3</code><br>До 100 строк за раз. Строки с # пропускаются.</p>
+        <input type="file" id="aqFile" accept=".txt,text/plain">
+        <textarea id="aqText" class="adm-txt" placeholder="Или вставь строки сюда"></textarea>
+        <button class="primary-btn" id="aqBulk">Загрузить вопросы</button></section>
+    </div>
+    <div class="section-head"><h2>Добавленные вопросы</h2><small class="muted">${qs.length}</small></div>
+    <div class="adm-list">${qs.map(q => `<div class="card adm-req" data-qid="${q.id}"><div class="adm-req-head"><span class="tag">${esc(q.lang.toUpperCase())} · ${'ABCD'[q.level - 1]}</span><small>${esc((secs.find(x => x[0] === q.section) || [, ''])[1])} · ${esc(q.creator)} · ${fmtDT(q.created_at)}</small></div><p><b>${esc(q.question)}</b></p><small>✓ ${esc(q.answer)} · ✗ ${q.wrong.map(esc).join(' · ✗ ')}</small><div class="row wrap" style="margin-top:8px"><button class="secondary-btn" data-adm="del-q">Удалить</button></div></div>`).join('') || '<div class="empty">Пока ничего не добавлено.</div>'}</div>`;
+  }
+  return `<div data-raw>${pageHead('АДМИНИСТРАТОР', 'Админ-панель', 'Игроки, жалобы и вопросы. Все изменения сразу сохраняются в базе.')}
+  <div class="stats-grid">${stat('Игроков', num(st.users), `${st.active_24h} за сутки`, '◉')}${stat('Реквесты', reqN, 'жалобы и античит', '⚑')}${stat('Забанено', st.banned, 'аккаунтов', '⛔')}${stat('Тестов', num(st.quizzes), `${num(st.ranked)} ранговых`, '▤')}</div>
+  <div class="seg adm-tabs" data-seg="admTab">${[['users', 'Игроки'], ['requests', `Реквесты${reqN ? ` <i class="badge">${reqN}</i>` : ''}`], ['questions', 'Вопросы']].map(([v, l]) => `<button type="button" data-v="${v}" class="${v === admTab ? 'on' : ''}">${l}</button>`).join('')}</div>
+  ${body}</div>`;
+}
+const admDo = async (fn, ok) => { try { await fn(); toast(ok); route(); } catch (err) { toast(err.message); } };
+app.addEventListener('click', async e => {
+  const tab = e.target.closest('[data-seg^="adm"] button');
+  if (tab) {
+    const g = tab.parentElement.dataset.seg, v = tab.dataset.v;
+    if (g === 'admTab') { admTab = v; return route(); }
+    if (g === 'admLang') admPick.lang = v; else if (g === 'admSec') admPick.section = v; else if (g === 'admLvl') admPick.level = +v;
+    return;
+  }
+  if (e.target.closest('#admFind')) { admQ = $('admQ').value.trim(); return route(); }
+  const b = e.target.closest('[data-adm]');
+  if (!b) {
+    if (e.target.closest('#aqSave')) admDo(() => api('POST', '/api/admin/questions', { ...admPick, question: $('aqQ').value, answer: $('aqA').value, wrong: [$('aqW1').value, $('aqW2').value, $('aqW3').value] }), 'Вопрос добавлен');
+    if (e.target.closest('#aqBulk')) admDo(async () => { const r = await api('POST', '/api/admin/questions', { ...admPick, text: $('aqText').value }); toast(`Добавлено вопросов: ${r.created}`); }, 'Готово');
+    return;
+  }
+  const card = b.closest('[data-uid],[data-rid],[data-fid],[data-qid]'), uid = b.closest('[data-uid]')?.dataset.uid, a = b.dataset.adm;
+  const name = card?.querySelector('b')?.textContent || '';
+  if (a === 'ban' && !confirm(`Забанить ${name}? Игрок сразу выйдет из аккаунта.`)) return;
+  if (a === 'kick') return admDo(() => api('POST', `/api/admin/users/${uid}/kick`, {}), 'Игрок выгнан из аккаунта');
+  if (a === 'ban' || a === 'unban') return admDo(() => api('POST', `/api/admin/users/${uid}/ban`, { banned: a === 'ban' }), a === 'ban' ? 'Аккаунт заблокирован' : 'Бан снят');
+  if (a === 'role') return admDo(() => api('POST', `/api/admin/users/${uid}/role`, { role: b.dataset.role }), 'Роль изменена');
+  if (a === 'adjust') {
+    const kind = card.querySelector('[data-f="kind"]').value, delta = parseInt(card.querySelector('[data-f="delta"]').value, 10);
+    if (!delta) return toast('Введи число, например 100 или -100');
+    return admDo(() => kind === 'points' ? api('POST', `/api/admin/users/${uid}/points`, { delta }) : api('POST', `/api/admin/users/${uid}/rating`, { delta, kind }), `${delta > 0 ? '+' : ''}${delta} начислено`);
+  }
+  if (a === 'resolve-report') return admDo(() => api('POST', `/api/admin/reports/${card.dataset.rid}/resolve`, {}), 'Отмечено как разобранное');
+  if (a === 'flag') return admDo(() => api('POST', `/api/admin/flags/${card.dataset.fid}/resolve`, { action: b.dataset.act }), 'Готово');
+  if (a === 'del-q' && confirm('Удалить вопрос?')) return admDo(() => api('DELETE', `/api/admin/questions/${card.dataset.qid}`, {}), 'Вопрос удалён');
+});
+app.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'admQ') { admQ = e.target.value.trim(); route(); } });
+app.addEventListener('change', e => {
+  if (e.target.id !== 'aqFile' || !e.target.files[0]) return;
+  const f = e.target.files[0];
+  if (f.size > 200000) return toast('Файл больше 200 КБ');
+  f.text().then(t => { $('aqText').value = t; toast('Файл загружен — проверь и нажми «Загрузить вопросы»'); });
+});
+
 /* ---------- профиль ---------- */
 async function profile() {
   await refreshMe();
@@ -915,7 +1028,7 @@ app.addEventListener('click', async e => {
 const routes = {
   home: ['Главная', home], tests: ['Тесты', tests], quiz: ['Тест', quiz], result: ['Итоги', result],
   competition: ['Соревнования', competition], eras: ['Исторические эпохи', eras], era: ['Эпоха', era],
-  map: ['Историческая карта', map], lecture: ['Лекция', lecture], exam: ['Режим ЕНТ', exam], duel: ['Дуэль', duel], tournament: ['Турнир дня', tournament], profile: ['Профиль', profile], settings: ['Настройки', settings],
+  map: ['Историческая карта', map], lecture: ['Лекция', lecture], exam: ['Режим ЕНТ', exam], duel: ['Дуэль', duel], tournament: ['Турнир дня', tournament], profile: ['Профиль', profile], settings: ['Настройки', settings], admin: ['Админ-панель', admin],
 };
 const navOf = { quiz: 'tests', result: 'tests', era: 'eras', lecture: 'eras', duel: 'competition', tournament: 'competition' };
 let routeSeq = 0;

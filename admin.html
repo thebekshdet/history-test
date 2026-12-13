@@ -22,6 +22,11 @@
   th { color:var(--muted); font-weight:500; }
   tr.bad td { color:var(--red); }
   input, button.act { font:inherit; padding:7px 10px; border-radius:6px; border:1px solid var(--line); background:#0b1015; color:var(--text); }
+  select, textarea { font:inherit; padding:9px 10px; border-radius:6px; border:1px solid var(--line); background:#0b1015; color:var(--text); width:100%; }
+  textarea { min-height:100px; resize:vertical; }
+  label { display:grid; gap:5px; color:var(--muted); font-size:13px; }
+  .form-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:10px; margin:12px 0; }
+  .form-card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin:12px 0 18px; }
   button.act { cursor:pointer; margin-right:4px; }
   button.act:hover { border-color:var(--gold); }
   .muted { color:var(--muted); }
@@ -43,7 +48,9 @@
     <nav id="tabs">
       <button data-t="stats" class="on">Обзор</button>
       <button data-t="flags">Подозрения</button>
+      <button data-t="reports">Реквесты</button>
       <button data-t="users">Игроки</button>
+      <button data-t="questions">Вопросы</button>
       <button data-t="quizzes">Квизы</button>
       <button data-t="log">Журнал</button>
     </nav>
@@ -85,6 +92,19 @@ function btn(text, fn) {
   return b;
 }
 function group(...items) { const s = el('span'); s.append(...items); return s; }
+function field(label, control) { const l = el('label', label); l.append(control); return l; }
+function select(options, value) {
+  const s = el('select');
+  options.forEach(([v, label]) => { const o = el('option', label); o.value = v; if (String(v) === String(value)) o.selected = true; s.append(o); });
+  return s;
+}
+async function adjust(url, label, min, max) {
+  const raw = prompt(`${label}: введите изменение со знаком, например 50 или -20`);
+  if (raw === null) return;
+  const delta = Number(raw.trim());
+  if (!Number.isInteger(delta) || delta === 0 || delta < min || delta > max) throw new Error(`Введите целое число от ${min} до ${max}, не равное нулю`);
+  return api(url, { delta });
+}
 
 const views = {
   async stats(v) {
@@ -110,6 +130,15 @@ const views = {
         btn('Бан', () => confirm(`Заблокировать ${r.username}?`) && api(`/api/admin/flags/${r.id}/resolve`, { action: 'ban' })))],
     ], list));
   },
+  async reports(v) {
+    const list = await api('/api/admin/reports');
+    v.append(el('p', 'Жалобы на читеров и сообщения о багах. После разбора обращение попадёт в журнал.', 'muted'));
+    v.append(table([
+      ['Когда', r => fmt(r.created_at)], ['Тип', r => r.kind === 'cheater' ? 'Читер' : 'Баг сайта'],
+      ['Игрок', r => r.target || '—'], ['Кто отправил', r => r.reporter], ['Описание', r => r.message],
+      ['', r => r.status === 'open' ? btn('Отметить разобранным', () => api(`/api/admin/reports/${r.id}/resolve`, {})) : 'Разобрано'],
+    ], list, r => r.status === 'open' ? 'bad' : ''));
+  },
   async users(v) {
     const q = el('input'); q.placeholder = 'поиск по логину'; q.value = views.usersQuery || '';
     q.onchange = () => { views.usersQuery = q.value; show('users'); };
@@ -121,10 +150,44 @@ const views = {
       ['С', (r) => fmt(r.created_at)],
       ['', (r) => group(
         btn(r.banned ? 'Разбанить' : 'Бан', () => api(`/api/admin/users/${r.id}/ban`, { banned: !r.banned })),
+        btn('Выгнать', () => confirm(`Завершить все сессии ${r.username}?`) && api(`/api/admin/users/${r.id}/kick`, {})),
+        btn('± Рейтинг', () => adjust(`/api/admin/users/${r.id}/rating`, 'Изменение рейтинга', -5000, 5000)),
+        btn('± Очки', () => adjust(`/api/admin/users/${r.id}/points`, 'Изменение очков', -1000000000, 1000000000)),
         btn(r.role === 'admin' ? 'Снять админа' : 'Сделать админом', () =>
           confirm('Изменить роль?') && api(`/api/admin/users/${r.id}/role`, { role: r.role === 'admin' ? 'player' : 'admin' })),
         btn('Сброс рейтинга', () => confirm('Сбросить рейтинг на 1000?') && api(`/api/admin/users/${r.id}/reset-rating`, {})))],
     ], list, (r) => r.banned ? 'bad' : ''));
+  },
+  async questions(v) {
+    const langs = [['ru', 'Русский'], ['kk', 'Қазақша'], ['en', 'English']];
+    const sections = [['ancient', 'Древность'], ['medieval', 'Средние века'], ['modern', 'Новое время']];
+    const levels = [[1, 'A — лёгкий'], [2, 'B — средний'], [3, 'C — сложный'], [4, 'D — очень сложный']];
+    const lang = select(langs, 'ru'), section = select(sections, 'modern'), level = select(levels, 1);
+    const question = el('textarea'); question.placeholder = 'Текст вопроса'; question.maxLength = 500;
+    const answer = el('input'); answer.placeholder = 'Правильный ответ'; answer.maxLength = 500;
+    const wrong = [1, 2, 3].map(i => { const input = el('input'); input.placeholder = `Неправильный ответ ${i}`; input.maxLength = 500; return input; });
+    const single = el('div', null, 'form-card'); single.append(el('h3', 'Новый вопрос'), el('div', null, 'form-grid'));
+    const grid = single.lastChild; grid.append(field('Язык', lang), field('Раздел', section), field('Сложность', level));
+    single.append(field('Вопрос', question), field('Правильный ответ', answer), ...wrong.map((x, i) => field(`Неправильный ответ ${i + 1}`, x)));
+    single.append(btn('Добавить вопрос', async () => api('/api/admin/questions', {
+      lang: lang.value, section: section.value, level: Number(level.value), question: question.value,
+      answer: answer.value, wrong: wrong.map(x => x.value),
+    })));
+
+    const batchLang = select(langs, 'ru'), batchSection = select(sections, 'modern'), batchLevel = select(levels, 1);
+    const batchText = el('textarea');
+    batchText.placeholder = 'Каждая строка: вопрос | правильный ответ | неправильный 1 | неправильный 2 | неправильный 3';
+    const batch = el('div', null, 'form-card'); batch.append(el('h3', 'Импорт из TXT'), el('p', 'Вставьте текст из файла .txt. Разделитель полей — | или табуляция. Пустые строки и строки с # пропускаются.', 'muted'));
+    const batchGrid = el('div', null, 'form-grid'); batchGrid.append(field('Язык вопросов', batchLang), field('Раздел', batchSection), field('Сложность', batchLevel));
+    batch.append(batchGrid, field('Содержимое TXT', batchText), btn('Импортировать вопросы', async () => api('/api/admin/questions', {
+      lang: batchLang.value, section: batchSection.value, level: Number(batchLevel.value), text: batchText.value,
+    })));
+
+    const list = await api('/api/admin/questions');
+    v.append(single, batch, el('h3', `Добавленные вопросы (${list.length})`), table([
+      ['Язык', r => r.lang.toUpperCase()], ['Раздел', r => r.section], ['Уровень', r => ['','A','B','C','D'][r.level]],
+      ['Вопрос', r => r.question], ['Ответ', r => r.answer], ['Добавил', r => r.creator], ['Когда', r => fmt(r.created_at)],
+    ], list));
   },
   async quizzes(v) {
     const list = await api('/api/admin/quizzes');

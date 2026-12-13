@@ -13,6 +13,8 @@ services:
         sync: false
       - key: DATA_URL         # набор данных не лежит в GitHub: сервер скачает его при старте
         value: https://camp.aqlacademy.kz/hackathon/history-data.zip
+      - key: ADMIN_USERS      # логины через запятую, которые станут админами (например Bek)
+        sync: false
       - key: ADMIN_USER
         sync: false
       - key: ADMIN_PASSWORD

@@ -42,6 +42,7 @@
       <div class="nav-label explore-label">ИССЛЕДОВАНИЕ</div>
       <nav class="main-nav" aria-label="Исследование">
         <a href="#map" data-route="map"><span class="icon">⌖</span>Историческая карта</a>
+        <a href="#admin" data-route="admin" id="navAdmin" hidden><span class="icon">⚙</span>Админ-панель</a>
       </nav>
       <div class="sidebar-bottom">
         <a href="#profile" data-route="profile"><span class="avatar-mini" id="sideAvatar">?</span><span class="user-mini"><b id="sideName"></b><small id="sideRank"></small></span><span class="more">···</span></a>
@@ -53,7 +54,7 @@
       <header class="topbar">
         <button class="mobile-brand" id="mobileBrand">Ж <b>JADY</b></button>
         <div class="crumb"><span>Пространство ученика</span><span class="crumb-sep">/</span><b id="crumb-title">Главная</b></div>
-        <div class="top-actions"><span class="streak"><span>✳</span> <b id="topStreak">0 дней</b></span><button class="top-avatar" id="topAvatar">?</button></div>
+        <div class="top-actions"><span class="streak"><span>✳</span> <b id="topStreak">0 дней</b></span><a class="secondary-btn report-btn" id="adminBtn" href="#admin" hidden>Админ-панель</a><button class="secondary-btn report-btn" id="reportBtn" type="button">⚑ Жалоба</button><button class="top-avatar" id="topAvatar">?</button></div>
       </header>
       <div class="content" id="app" tabindex="-1"></div>
       <footer class="footer"><span>© 2026 JADY</span><span>История, которая становится ближе</span><span>Подготовка к ЕНТ</span></footer>
@@ -70,6 +71,12 @@
   <!-- режим ЕНТ: блокировка при выходе из полного экрана и окошко камеры (видео не покидает браузер) -->
   <div class="exam-lock" id="examLock" hidden><div class="exam-lock-card card"><div class="placeholder-icon">⛶</div><h2 id="examLockTitle">Вернись в полноэкранный режим</h2><p id="examLockText">Выход из полного экрана засчитан как нарушение.</p><p class="small">Три нарушения — экзамен аннулирован.</p><button class="primary-btn" id="examLockBtn">Вернуться к экзамену</button></div></div>
   <div class="exam-lock" id="entModal" hidden><div class="exam-lock-card card"><div class="placeholder-icon">✎</div><h2>Когда у тебя ЕНТ?</h2><p>Покажем обратный отсчёт и поможем распределить подготовку. Дату можно поменять на главной.</p><input type="date" id="entModalDate" class="date-input wide-date"><div class="row" style="justify-content:center;margin-top:14px"><button class="primary-btn" id="entModalSave">Сохранить</button><button class="secondary-btn" id="entModalSkip">Пока не знаю</button></div></div></div>
+  <div class="exam-lock" id="reportModal" hidden><div class="exam-lock-card card report-card"><h2>Сообщить о проблеме</h2><p>Сообщение попадёт в очередь администраторов.</p><form id="reportForm">
+    <label class="field"><span>ТИП ОБРАЩЕНИЯ</span><select id="reportKind" class="date-input"><option value="bug">Баг на сайте</option><option value="cheater">Жалоба на читера</option></select></label>
+    <label class="field" id="reportTargetField" hidden><span>ЛОГИН ИГРОКА</span><input id="reportTarget" maxlength="24" placeholder="Например, Bek"></label>
+    <label class="field"><span>ОПИСАНИЕ</span><textarea id="reportMessage" maxlength="1500" required placeholder="Что произошло? Добавьте шаги для ошибки или детали жалобы."></textarea></label>
+    <div class="row wrap" style="justify-content:center;margin-top:14px"><button class="primary-btn" id="reportSend">Отправить</button><button class="secondary-btn" id="reportCancel" type="button">Отмена</button></div>
+  </form></div></div>
   <div class="cam-box" id="camBox" hidden><video id="camVideo" muted playsinline></video><div class="cam-status" id="camStatus"></div></div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>

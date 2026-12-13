@@ -195,3 +195,14 @@ $env:ADMIN_USER="admin"; $env:ADMIN_PASSWORD="придумай-пароль"; $e
 - `/geo/periods.json` — исторические периоды для карты: территории (приблизительные полигоны), столицы, годы.
 - `/lectures.json` — лекции по эпохам; фото лежат в `/img/lectures/`.
 - `/i18n.js` — язык интерфейса (kk/ru/en), хранится в `localStorage` (`jady.ui`).
+
+### Жалобы и админ-панель
+
+- `POST /api/reports {kind: "cheater"|"bug", target?: "логин", message}` — кнопка «Жалоба» у любого игрока.
+- Админ-панель — страница `#admin` в самом сайте, видна только аккаунтам с ролью admin (сервер проверяет роль на каждом запросе).
+- `GET /api/admin/reports`, `POST /api/admin/reports/{id}/resolve` — реквесты (жалобы и баги).
+- `POST /api/admin/users/{id}/kick` — закрыть все сессии игрока; `.../ban {banned}`; `.../role {role}`.
+- `POST /api/admin/users/{id}/rating {delta, kind: rating|duel|tournament}`, `POST /api/admin/users/{id}/points {delta}`.
+- `GET/POST /api/admin/questions` — вопросы админа: одно поле или TXT (`Вопрос | Правильный | Неверный1 | Неверный2 | Неверный3`, до 100 строк). `DELETE /api/admin/questions/{id}`.
+  Хранятся в таблице `custom_questions` и попадают только в тесты на своём языке.
+- `ADMIN_USERS=Bek,...` — переменная окружения: эти существующие аккаунты при запуске получают роль admin.
