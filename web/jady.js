@@ -6,7 +6,7 @@ const $ = id => document.getElementById(id);
 const app = $('app');
 // всё, что пришло с сервера (логины, тексты вопросов), вставляем только через esc — защита от XSS
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const num = n => Number(n || 0).toLocaleString('ru-RU');
+const num = n => Number(n || 0).toLocaleString(typeof uiLocale === 'function' ? uiLocale() : 'ru-RU');
 const plural = (n, one, few, many) => { const a = n % 10, b = n % 100; return a === 1 && b !== 11 ? one : a >= 2 && a <= 4 && (b < 10 || b >= 20) ? few : many; };
 const days = n => `${n} ${plural(n, 'день', 'дня', 'дней')}`;
 const ago = t => { const d = (Date.now() - new Date(t)) / 1000; if (d < 60) return 'только что'; if (d < 3600) return `${Math.floor(d / 60)} мин назад`; if (d < 86400) return `${Math.floor(d / 3600)} ч назад`; const n = Math.floor(d / 86400); return n === 1 ? 'вчера' : `${days(n)} назад`; };
@@ -82,6 +82,7 @@ async function boot() {
   $('auth').hidden = true; $('shell').hidden = false;
   shell();
   route();
+  if (!me.ent_date && !localStorage.getItem('jady.entAsked.' + me.id)) askEntDate();
 }
 async function refreshMe() { me = await api('GET', '/api/me'); shell(); }
 async function loadStats() { stats = await api('GET', '/api/me/stats'); $('topStreak').textContent = days(stats.day_streak); return stats; }
@@ -95,7 +96,7 @@ function shell() {
 async function home() {
   const [st, hist] = await Promise.all([loadStats(), api('GET', '/api/quiz/history')]);
   const now = new Date();
-  const dateLine = now.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' }).toUpperCase();
+  const dateLine = now.toLocaleDateString(uiLocale(), { weekday: 'long', day: 'numeric', month: 'long' }).toUpperCase();
   const hi = now.getHours() < 12 ? 'Доброе утро' : now.getHours() < 18 ? 'Добрый день' : 'Добрый вечер';
   const nxt = nextRank(me.rating);
   const wd = ['Вс', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
@@ -113,7 +114,7 @@ async function home() {
     ${stat('Дней подряд', st.day_streak, `рекорд: ${days(st.best_day_streak)}`, '✳')}
     ${stat('Очки опыта', num(me.points), st.rating_place ? `#${st.rating_place} в рейтинге` : `рейтинг ${num(me.rating)}`, '◇')}
   </div>
-  ${me.ent_date && daysLeft(me.ent_date) >= 0 ? `<div class="daily-banner" style="margin-top:18px"><div><div class="eyebrow">ДО ЕНТ</div><h2>${esc(new Date(me.ent_date + 'T00:00:00').toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' }))}</h2><p>Пробный экзамен — лучший способ проверить готовность.</p></div>${entCountdown()}</div>` : ''}
+  ${entBanner()}
   <div class="section-head"><h2>Выбери свой способ обучения</h2><a class="text-link" href="#eras">Все разделы&nbsp; →</a></div>
   <div class="quick-grid">${quick('Тесты', 'Вопросы ЕНТ, уровни A–D', '▤', 'tests')}${quick('Соревнования', 'Ранговый матч и лидеры', '♧', 'competition')}${quick('Исторические эпохи', 'От древности до наших дней', '◷', 'eras')}${quick('Историческая карта', 'События на карте', '⌖', 'map')}${quick('Режим ЕНТ', 'Пробный экзамен под контролем', '✎', 'exam')}</div>
   <div class="columns">
@@ -163,6 +164,7 @@ app.addEventListener('click', e => {
   const s = e.target.closest('[data-seg] button');
   if (s) {
     const g = s.parentElement.dataset.seg, v = s.dataset.v;
+    if (g === 'ui') { if (v !== uiLang) setUiLang(v); return; }
     if (g === 'lang') { prefs.lang = v; savePrefs(); } else if (g === 'level') pick.level = +v; else if (g === 'section') pick.section = v;
     s.parentElement.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === s));
     if (g === 'theme' || g === 'deflang') return;
@@ -210,7 +212,7 @@ async function quiz() {
   <div class="quiz-wrap">
     <section class="quiz-card card ${Q.mode !== 'practice' ? 'no-copy' : ''}">
       <div class="question-meta"><span class="question-label"><i>▤</i> <span id="qType"></span></span><span id="qMeta"></span></div>
-      <h3 id="qText">Загружаем вопрос…</h3>
+      <h3 id="qText" data-raw>Загружаем вопрос…</h3>
       <div class="small muted" id="qHint"></div>
       <div class="answers" id="qOpts"></div>
       <div id="qMapWrap" hidden><div id="qMap" class="qmap"></div><div class="demo-caption">Нажми на карту, чтобы поставить точку, потом «Ответить».</div></div>
@@ -219,6 +221,7 @@ async function quiz() {
     </section>
     <aside class="side-card card"><small class="muted">Осталось времени</small><div class="timer" id="qTimer">—</div>${bar(100).replace('<span', '<span id="qTimerBar"')}
       <div class="dots" id="qDots"></div>
+      ${Q.mode === 'exam' ? '<div class="exam-viol" id="examViol">Нарушения: 0 из 3</div>' : ''}
       ${Q.mode === 'duel' ? '<div id="qOpp" class="opp-box"><small class="muted">Соперник</small><b>…</b></div>' : ''}
       <p class="tiny muted" style="margin-top:14px;line-height:1.6">${m[3]}</p>
     </aside>
@@ -226,12 +229,24 @@ async function quiz() {
 }
 
 async function loadQuestion() {
+  if (!Q.id || location.hash !== '#quiz') return;
   clearInterval(Q.timer);
   let q;
   try { q = await api('GET', `/api/quiz/${Q.id}/question`); } catch (err) { toast(err.message); return; }
   for (const t of q.timed_out || []) { Q.results[t.index] = t.hidden ? 'done' : false; toast('Время вышло — вопрос засчитан без ответа'); }
   if (q.finished) return showResult();
   if (!$('qText')) return;
+  if (q.waiting) {
+    // дуэль: следующий вопрос откроется обоим одновременно
+    $('qMeta').textContent = `Вопрос ${String(q.index + 1).padStart(2, '0')} / ${Q.total}`;
+    $('qText').textContent = 'Ждём соперника…';
+    $('qHint').textContent = 'Следующий вопрос появится у вас обоих одновременно, когда соперник ответит или выйдет его время.';
+    $('qOpts').innerHTML = '<div class="spinner small"></div>';
+    $('qFeedback').hidden = true; $('qNext').hidden = true; $('qMapWrap').hidden = true; $('qSubmit').hidden = true;
+    $('qTimer').textContent = '…';
+    clearTimeout(Q.waitT); Q.waitT = setTimeout(loadQuestion, 700);
+    return;
+  }
   Q.cur = q.question; Q.pin = null; Q.busy = false;
   if (q.score != null) $('qScore').textContent = `${num(q.score)} очков`;
   $('qStreak').textContent = q.streak > 1 ? `✳ серия: ${q.streak}` : '';
@@ -243,7 +258,7 @@ async function loadQuestion() {
   dots();
   const isMap = Q.cur.type === 'map';
   $('qMapWrap').hidden = !isMap; $('qSubmit').hidden = !isMap; $('qSubmit').disabled = true;
-  $('qOpts').innerHTML = isMap ? '' : Q.cur.options.map((o, k) => `<button class="answer answer-btn" data-id="${esc(o.id)}"><span>${'ABCD'[k]}</span>${esc(o.text)}</button>`).join('');
+  $('qOpts').innerHTML = isMap ? '' : Q.cur.options.map((o, k) => `<button class="answer answer-btn" data-id="${esc(o.id)}"><span>${'ABCD'[k]}</span><i data-raw style="font-style:normal">${esc(o.text)}</i></button>`).join('');
   if (isMap) setupMap();
   Q.deadline = Date.now() + q.remaining_ms;
   tick(); Q.timer = setInterval(tick, 250);
@@ -323,70 +338,113 @@ async function answer(body, btn) {
   Q.finished = a.finished; Q.lastResult = a.result;
   $('qNext').textContent = a.finished ? 'Итоги →' : 'Дальше →';
   $('qNext').hidden = false; $('qNext').focus();
+  if (Q.mode === 'duel' && !a.finished) { const idx = Q.cur.index; setTimeout(() => { if (Q.cur && Q.cur.index === idx && quizLive()) loadQuestion(); }, 1800); } // в дуэли — дальше сами
 }
 
 function beep(ok) { try { const c = new AudioContext(), o = c.createOscillator(), g = c.createGain(); o.frequency.value = ok ? 880 : 220; g.gain.value = .05; o.connect(g).connect(c.destination); o.start(); o.stop(c.currentTime + .12); } catch { } }
 
 /* ---------- защита от списывания ----------
-   Сервер считает нарушения сам; здесь — только датчики браузера. В тренировке ничего не считаем.
-   Ранговый, дуэль, турнир: уход со вкладки. Режим ЕНТ: ещё переключение окна, выход из полного
-   экрана, копирование и камера (взгляд в сторону). Видео никуда не отправляется. */
+   Сервер считает нарушения сам; здесь — датчики браузера. В тренировке ничего не считаем.
+   Ранговый, дуэль, турнир: уход со вкладки. Режим ЕНТ — строго:
+   - без полного экрана экзамен не начинается и не продолжается (экран блокировки);
+   - клавиатура заблокирована (Keyboard Lock в Chrome/Edge перехватывает даже Alt+Tab и Esc), работают только 1–4 / A–D;
+   - уход со вкладки, переключение окна, выход из полного экрана, копирование, снимок экрана — нарушения;
+   - камера: поворот головы (по 3D-углам с калибровкой) и взгляд глазами в сторону. Видео не покидает браузер. */
 const guard = { on: false, last: {}, ending: false };
 const quizLive = () => Q.id && !Q.finished && location.hash === '#quiz';
+const examLive = () => guard.on && Q.mode === 'exam' && quizLive();
 
 async function report(kind) {
   if (!guard.on || !quizLive() || Q.mode === 'practice') return;
-  if (Date.now() - (guard.last.t || 0) < 1500) return; // вкладка и окно срабатывают вместе — это одно нарушение
+  if (Date.now() - (guard.last.t || 0) < 2000) return; // вкладка и окно срабатывают вместе — это одно нарушение
   guard.last = { t: Date.now(), kind };
+  flashViolation();
   try {
     const r = await api('POST', `/api/quiz/${Q.id}/focus-lost`, { kind });
     if (r.message) setTimeout(() => toast(r.message, 6000), 300);
+    const box = $('examViol'); if (box) box.textContent = `Нарушения: ${r.focus_lost} из ${r.limit}`;
     if (r.finished) { Q.finished = true; showResult(r.result); }
   } catch { }
 }
-function guardOn() { guard.on = Q.mode !== 'practice'; document.body.classList.toggle('exam-on', Q.mode === 'exam'); }
+function flashViolation() { document.body.classList.add('viol'); setTimeout(() => document.body.classList.remove('viol'), 900); }
+function guardOn() {
+  guard.on = Q.mode !== 'practice';
+  document.body.classList.toggle('exam-on', Q.mode === 'exam');
+  if (Q.mode === 'exam') {
+    if (!document.fullscreenElement) showLock('fullscreen');
+    lockKeys();
+  }
+}
 function guardOff() {
   guard.on = false; document.body.classList.remove('exam-on');
   $('examLock').hidden = true;
   stopCamera();
+  if (navigator.keyboard?.unlock) navigator.keyboard.unlock();
   if (document.fullscreenElement) document.exitFullscreen().catch(() => { });
 }
+function lockKeys() { if (navigator.keyboard?.lock && document.fullscreenElement) navigator.keyboard.lock().catch(() => { }); }
+function showLock(why) {
+  const t = { fullscreen: ['Вернись в полноэкранный режим', 'Экзамен идёт только во весь экран. Выход засчитан как нарушение.'], focus: ['Вернись к экзамену', 'Ты переключился на другое окно — это нарушение. Таймер вопроса идёт.'] }[why];
+  $('examLockTitle').textContent = t[0]; $('examLockText').textContent = t[1];
+  $('examLock').hidden = false;
+}
+async function enterFullscreen() {
+  const el = document.documentElement;
+  if (!el.requestFullscreen) return false;
+  try { await Promise.race([el.requestFullscreen({ navigationUI: 'hide' }), new Promise((_, no) => setTimeout(no, 2500))]); } catch { }
+  if (document.fullscreenElement) lockKeys();
+  return !!document.fullscreenElement;
+}
 document.addEventListener('visibilitychange', () => { if (document.hidden) report('tab'); });
-window.addEventListener('blur', () => { if (Q.mode === 'exam') report('blur'); });
+window.addEventListener('blur', () => { if (examLive()) { showLock('focus'); report('blur'); } });
+window.addEventListener('focus', () => { if (examLive() && document.fullscreenElement) $('examLock').hidden = true; });
 document.addEventListener('fullscreenchange', () => {
-  if (Q.mode !== 'exam' || !guard.on || !quizLive()) return;
-  const out = !document.fullscreenElement;
-  $('examLock').hidden = !out;
-  if (out) report('fullscreen');
+  if (!examLive()) return;
+  if (!document.fullscreenElement) { showLock('fullscreen'); report('fullscreen'); }
+  else { $('examLock').hidden = true; lockKeys(); }
 });
-['copy', 'cut', 'contextmenu'].forEach(t => document.addEventListener(t, e => {
+window.addEventListener('beforeunload', e => { if (guard.on && quizLive()) { e.preventDefault(); e.returnValue = ''; } });
+['copy', 'cut', 'paste', 'contextmenu', 'selectstart', 'dragstart'].forEach(t => document.addEventListener(t, e => {
   if (!guard.on || !quizLive()) return;
   e.preventDefault();
-  if (t !== 'contextmenu' && Q.mode === 'exam') report('copy');
+  if ((t === 'copy' || t === 'cut') && Q.mode === 'exam') report('copy');
 }));
 document.addEventListener('keydown', e => {
   if (!guard.on || !quizLive()) return;
   const k = e.key.toLowerCase();
+  if (Q.mode === 'exam') {
+    // в экзамене работают только ответы: 1–4 или A–D (и Enter для «Ответить»)
+    const idx = { '1': 0, '2': 1, '3': 2, '4': 3, a: 0, b: 1, c: 2, d: 3, 'ф': 0, 'и': 1, 'с': 2, 'в': 3 }[k];
+    e.preventDefault(); e.stopPropagation();
+    if (idx != null && !e.ctrlKey && !e.altKey && !e.metaKey) document.querySelectorAll('#qOpts .answer-btn:not([disabled])')[idx]?.click();
+    if (k === 'printscreen' || (e.metaKey && e.shiftKey) || k === 'f12' || ((e.ctrlKey || e.metaKey) && e.shiftKey && ['i', 'j', 'c'].includes(k))) report('copy');
+    return;
+  }
   if ((e.ctrlKey || e.metaKey) && ['c', 'x', 'p', 's', 'u', 'a'].includes(k)) e.preventDefault();
-  if (k === 'printscreen' && Q.mode === 'exam') report('copy');
+}, true);
+document.addEventListener('keyup', e => { if (examLive() && e.key === 'PrintScreen') { navigator.clipboard?.writeText('').catch(() => { }); report('copy'); } }, true);
+$('examLockBtn').addEventListener('click', async () => {
+  if (!document.fullscreenElement && !(await enterFullscreen())) return toast('Браузер не включил полный экран. Открой сайт в Chrome, Edge или Firefox на компьютере.', 6000);
+  $('examLock').hidden = true;
 });
-$('examLockBtn').addEventListener('click', () => document.documentElement.requestFullscreen().catch(() => toast('Браузер не дал включить полный экран')));
 
 /* ---------- камера в режиме ЕНТ ----------
    Распознавание лица работает прямо в браузере (MediaPipe). Кадры не сохраняются и не уходят
-   на сервер — только факт «смотрит в сторону» / «нет лица» / «два человека». */
-const cam = { stream: null, landmarker: null, timer: null, awaySince: 0, reported: false, status: '' };
+   на сервер — только факт нарушения. Углы головы считаются по 3D-матрице лица; первые ~2 секунды —
+   калибровка (как ученик сидит перед экраном), дальше сравниваем с ней. */
+const CAM = { yaw: 20, pitch: 17, eyes: 0.55, holdMs: 2000 };
+const cam = { stream: null, landmarker: null, timer: null, awaySince: 0, reported: false, base: null, calib: [] };
 async function startCamera() {
   try {
     cam.stream = await navigator.mediaDevices.getUserMedia({ video: { width: 320, height: 240, facingMode: 'user' }, audio: false });
   } catch { cam.stream = null; return false; }
   const v = $('camVideo'); v.srcObject = cam.stream; await v.play().catch(() => { });
   $('camBox').hidden = false; camStatus('Камера включена, загружаем распознавание…', '');
-  loadLandmarker().then(ok => {
-    if (!ok) return camStatus('Камера включена (распознавание недоступно)', '');
-    camStatus('Смотришь в экран ✓', 'ok');
-    cam.timer = setInterval(camTick, 300);
-  });
+  cam.base = null; cam.calib = [];
+  const ok = await loadLandmarker();
+  if (!ok) { camStatus('Камера включена (распознавание недоступно)', ''); return true; }
+  camStatus('Калибровка: смотри в экран…', '');
+  cam.timer = setInterval(camTick, 200);
   return true;
 }
 async function loadLandmarker() {
@@ -397,35 +455,52 @@ async function loadLandmarker() {
     const files = await FilesetResolver.forVisionTasks(`${base}/wasm`);
     cam.landmarker = await FaceLandmarker.createFromOptions(files, {
       baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task' },
-      runningMode: 'VIDEO', numFaces: 2,
+      runningMode: 'VIDEO', numFaces: 2, outputFacialTransformationMatrixes: true, outputFaceBlendshapes: true,
     });
     return true;
   } catch (err) { console.warn('камера:', err); return false; }
 }
+// углы головы из матрицы 4×4 (по столбцам): поворот влево-вправо (yaw) и вверх-вниз (pitch), в градусах
+function headAngles(m) {
+  const d = m.data, deg = 180 / Math.PI;
+  return { yaw: Math.asin(Math.max(-1, Math.min(1, -d[2]))) * deg, pitch: Math.atan2(d[6], d[10]) * deg };
+}
+const median = a => { const s = [...a].sort((x, y) => x - y); return s[Math.floor(s.length / 2)]; };
 function camTick() {
   const v = $('camVideo');
   if (!cam.landmarker || !cam.stream || v.readyState < 2) return;
-  const r = cam.landmarker.detectForVideo(v, performance.now());
+  let r;
+  try { r = cam.landmarker.detectForVideo(v, performance.now()); } catch { return; }
   const faces = r.faceLandmarks || [];
-  let kind = '', text = 'Смотришь в экран ✓';
+  let kind = '', text = '';
   if (faces.length === 0) { kind = 'face'; text = 'Лица не видно'; }
   else if (faces.length > 1) { kind = 'faces'; text = 'В кадре несколько человек'; }
   else {
-    const f = faces[0], l = f[33], rr = f[263], nose = f[1], top = f[10], chin = f[152];
-    const yaw = (nose.x - l.x) / ((rr.x - l.x) || 1e-6); // 0.5 — прямо
-    const pitch = (nose.y - top.y) / ((chin.y - top.y) || 1e-6);
-    if (yaw < 0.27 || yaw > 0.73) { kind = 'camera'; text = 'Смотришь в сторону'; }
-    else if (pitch < 0.33 || pitch > 0.72) { kind = 'camera'; text = 'Смотришь вверх или вниз'; }
+    const a = r.facialTransformationMatrixes?.[0] ? headAngles(r.facialTransformationMatrixes[0]) : null;
+    if (a && !cam.base) {
+      cam.calib.push(a);
+      if (cam.calib.length < 10) return camStatus('Калибровка: смотри в экран…', '');
+      cam.base = { yaw: median(cam.calib.map(x => x.yaw)), pitch: median(cam.calib.map(x => x.pitch)) };
+    }
+    const bs = Object.fromEntries((r.faceBlendshapes?.[0]?.categories || []).map(c => [c.categoryName, c.score]));
+    const dy = a ? a.yaw - cam.base.yaw : 0, dp = a ? a.pitch - cam.base.pitch : 0;
+    const eyesSide = Math.max((bs.eyeLookOutLeft + bs.eyeLookInRight) / 2 || 0, (bs.eyeLookInLeft + bs.eyeLookOutRight) / 2 || 0);
+    const eyesDown = (bs.eyeLookDownLeft + bs.eyeLookDownRight) / 2 || 0;
+    if (Math.abs(dy) > CAM.yaw) { kind = 'camera'; text = `Голова повёрнута ${dy > 0 ? 'влево' : 'вправо'} (${Math.round(Math.abs(dy))}°)`; }
+    else if (Math.abs(dp) > CAM.pitch) { kind = 'camera'; text = `Голова ${dp > 0 ? 'опущена' : 'поднята'} (${Math.round(Math.abs(dp))}°)`; }
+    else if (eyesSide > CAM.eyes) { kind = 'camera'; text = 'Взгляд в сторону'; }
+    else if (eyesDown > 0.7) { kind = 'camera'; text = 'Взгляд вниз'; }
+    else text = `Смотришь в экран ✓ (${Math.round(dy)}°, ${Math.round(dp)}°)`;
   }
   if (!kind) { cam.awaySince = 0; cam.reported = false; return camStatus(text, 'ok'); }
   if (!cam.awaySince) cam.awaySince = Date.now();
-  const sec = (Date.now() - cam.awaySince) / 1000;
-  camStatus(sec > 1.5 ? `${text} — вернись к экрану` : text, 'warn');
-  if (sec >= 4 && !cam.reported) { cam.reported = true; report(kind); } // 4 секунды подряд — нарушение
+  const ms = Date.now() - cam.awaySince;
+  camStatus(`${text} — вернись к экрану`, 'warn');
+  if (ms >= CAM.holdMs && !cam.reported) { cam.reported = true; report(kind); } // 2 секунды подряд — нарушение
 }
 function camStatus(text, cls) { const el = $('camStatus'); el.textContent = text; el.className = 'cam-status ' + cls; }
 function stopCamera() {
-  clearInterval(cam.timer); cam.timer = null; cam.awaySince = 0; cam.reported = false;
+  clearInterval(cam.timer); cam.timer = null; cam.awaySince = 0; cam.reported = false; cam.base = null; cam.calib = [];
   if (cam.stream) cam.stream.getTracks().forEach(t => t.stop());
   cam.stream = null; $('camBox').hidden = true;
 }
@@ -466,9 +541,9 @@ function reviewList(r) {
     const right = q.type === 'map' ? '' : (q.options.find(o => o.id === q.correct_option) || {}).text || '';
     const mine = q.type === 'map' || !g.answer ? '' : (q.options.find(o => o.id === g.answer) || {}).text || '';
     return `<div class="review-item"><div class="question-meta"><span>${String(q.index + 1).padStart(2, '0')} · ${esc(TYPE_LABEL[q.type] || '')}</span><span class="${ok ? 'delta-up' : 'delta-down'}">${ok ? '✓ +' + g.points : g.answer === '' || !g.answer ? 'время вышло' : '✗ ' + (g.points ? '+' + g.points : '')}</span></div>
-      <b>${esc(q.prompt)}</b>
-      ${q.type !== 'map' ? `<div class="small">Верно: <b style="display:inline">${esc(right)}</b>${mine && !ok ? ` · твой ответ: ${esc(mine)}` : ''}</div>` : `<div class="small muted">${esc(q.explain)}</div>`}
-      ${q.type !== 'ent' && q.type !== 'map' ? `<div class="tiny muted" style="margin-top:4px">${esc(q.explain)}</div>` : ''}</div>`;
+      <b data-raw>${esc(q.prompt)}</b>
+      ${q.type !== 'map' ? `<div class="small">Верно: <b style="display:inline" data-raw>${esc(right)}</b>${mine && !ok ? ` · твой ответ: <span data-raw>${esc(mine)}</span>` : ''}</div>` : `<div class="small muted" data-raw>${esc(q.explain)}</div>`}
+      ${q.type !== 'ent' && q.type !== 'map' ? `<div class="tiny muted" style="margin-top:4px" data-raw>${esc(q.explain)}</div>` : ''}</div>`;
   }).join('')}</section>`;
 }
 
@@ -513,7 +588,7 @@ async function duel(id) {
   }
   return `${pageHead('ДУЭЛЬ 1 НА 1', 'Дуэль', 'Сразись с живым соперником. Победа поднимает рейтинг дуэлей, поражение — опускает.')}
   <div class="daily-banner"><div><div class="eyebrow">ТВОЙ РЕЙТИНГ ДУЭЛЕЙ</div><h2>${me.duel.rank.icon} ${esc(me.duel.rank.name)}</h2><p>${winsTag(me.duel.games, me.duel.wins).toLowerCase()}</p></div><div class="daily-number">${num(me.duel.rating)}<small>ОЧКОВ ДУЭЛЕЙ</small></div></div>
-  <section class="builder card"><h3>Найти соперника</h3><p class="small muted" style="margin:0">10 одинаковых вопросов, сложность A→D. Каждый отвечает на своём языке. Видно, сколько верных у соперника.</p>
+  <section class="builder card"><h3>Найти соперника</h3><p class="small muted" style="margin:0">10 вопросов A→D. Каждый вопрос открывается у обоих одновременно, с общим таймером; следующий — когда оба ответили. Соперник подбирается с тем же языком.</p>
     <div class="opt-group"><small>ЯЗЫК ВОПРОСОВ</small>${seg('lang', LANGS, prefs.lang)}</div>
     <div class="row wrap" style="margin-top:18px"><button class="primary-btn" id="duelFind">Найти соперника →</button></div></section>
   <div class="section-head"><h2>Правила</h2></div>
@@ -532,7 +607,7 @@ function duelSearching(d) {
       else { clearInterval(duelPoll); sessionStorage.removeItem(duelKey); route(); }
     } catch { }
   }, 1500);
-  return `${pageHead('ДУЭЛЬ 1 НА 1', 'Ищем соперника…', 'Не закрывай страницу — как только кто-то нажмёт «Найти», дуэль начнётся.')}
+  return `${pageHead('ДУЭЛЬ 1 НА 1', 'Ищем соперника…', `Язык вопросов: ${esc((LANGS.find(l => l[0] === prefs.lang) || LANGS[1])[1])}. Соперник будет с тем же языком — у вас одинаковые вопросы в одно время.`)}
   <section class="placeholder"><div class="placeholder-content"><div class="spinner"></div><h2>Поиск соперника</h2><p id="duelWait">${d.waited_sec || 0} с</p><button class="secondary-btn" id="duelCancel" style="margin-top:16px">Отменить поиск</button></div></section>
   <p class="demo-caption">Подсказка: открой сайт со второго аккаунта или позови друга — и нажмите «Найти соперника» одновременно.</p>`;
 }
@@ -584,7 +659,7 @@ async function tournament() {
     : my.active ? `<button class="primary-btn" id="tourPlay">Продолжить турнир →</button>`
       : `<div class="opt-group"><small>ЯЗЫК ВОПРОСОВ</small>${seg('lang', LANGS, prefs.lang)}</div><div class="row wrap" style="margin-top:16px"><button class="primary-btn" id="tourPlay">Играть турнир →</button><span class="small muted">одна попытка в день</span></div>`;
   return `${pageHead('ТУРНИР ДНЯ', 'Турнир дня', 'Все играют одни и те же 15 вопросов. Чем выше место — тем больше прирост рейтинга турниров.')}
-  <div class="daily-banner"><div><div class="eyebrow">${esc(new Date(t.day).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' }).toUpperCase())}</div><h2>${t.players} ${plural(t.players, 'участник', 'участника', 'участников')}</h2><p>до конца турнира: ${h} ч ${m} мин · 1 место +40, последнее −40</p></div><div class="daily-number">${t.rating.rank.icon} ${num(t.rating.value)}<small>ТВОЙ РЕЙТИНГ ТУРНИРОВ</small></div></div>
+  <div class="daily-banner"><div><div class="eyebrow">${esc(new Date(t.day).toLocaleDateString(uiLocale(), { day: 'numeric', month: 'long' }).toUpperCase())}</div><h2>${t.players} ${plural(t.players, 'участник', 'участника', 'участников')}</h2><p>до конца турнира: ${h} ч ${m} мин · 1 место +40, последнее −40</p></div><div class="daily-number">${t.rating.rank.icon} ${num(t.rating.value)}<small>ТВОЙ РЕЙТИНГ ТУРНИРОВ</small></div></div>
   ${t.last ? `<div class="note">Прошлый турнир (${esc(t.last.day)}): ${t.last.place} место из ${t.last.players} · <span class="${t.last.delta > 0 ? 'delta-up' : t.last.delta < 0 ? 'delta-down' : ''}">${t.last.delta > 0 ? '+' : ''}${t.last.delta}</span></div>` : ''}
   <section class="builder card"><h3>Сегодняшний турнир</h3><p class="small muted" style="margin:0">15 вопросов от A до D. Во время игры не показываем, верен ли ответ, — иначе первые игроки могли бы подсказать остальным.</p>${action}</section>
   <div class="section-head"><h2>Таблица турнира</h2><small class="muted">верные · время</small></div>
@@ -597,6 +672,27 @@ app.addEventListener('click', async e => {
 });
 
 /* ---------- режим ЕНТ ---------- */
+// дата ЕНТ: спрашиваем сразу после регистрации, меняется прямо на главной
+function entBanner() {
+  const d = me.ent_date, n = d ? daysLeft(d) : null;
+  const title = d ? esc(new Date(d + 'T00:00:00').toLocaleDateString(uiLocale(), { day: 'numeric', month: 'long', year: 'numeric' })) : 'Когда у тебя ЕНТ?';
+  const sub = !d ? 'Укажи дату — покажем, сколько дней осталось, и напомним про пробный экзамен.' : n < 0 ? 'ЕНТ уже прошёл. Укажи новую дату, если сдаёшь снова.' : n === 0 ? 'ЕНТ сегодня. Удачи!' : 'Пробный экзамен в режиме ЕНТ — лучший способ проверить готовность.';
+  return `<div class="daily-banner ent-banner" style="margin-top:18px"><div><div class="eyebrow">ДАТА ЕНТ</div><h2>${title}</h2><p>${sub}</p>
+    <div class="row wrap" style="margin-top:10px"><input type="date" id="entDate" class="date-input" value="${esc(d || '')}" min="${new Date().toISOString().slice(0, 10)}"><button class="secondary-btn" id="entDateSave">${d ? 'Изменить' : 'Сохранить'}</button>${d ? '<a class="text-link" href="#exam">Пробный ЕНТ →</a>' : ''}</div></div>
+    ${d && n >= 0 ? entCountdown() : '<div class="daily-number">✎<small>ПОДГОТОВКА</small></div>'}</div>`;
+}
+function askEntDate() {
+  $('entModal').hidden = false;
+  $('entModalDate').min = new Date().toISOString().slice(0, 10);
+  setTimeout(() => $('entModalDate').focus(), 50);
+}
+$('entModalSave').addEventListener('click', async () => {
+  const v = $('entModalDate').value;
+  if (!v) return toast('Выбери дату или нажми «Пока не знаю»');
+  try { await api('POST', '/api/me/ent-date', { date: v }); localStorage.setItem('jady.entAsked.' + me.id, '1'); $('entModal').hidden = true; await refreshMe(); route(); toast('Дата ЕНТ сохранена'); }
+  catch (err) { toast(err.message); }
+});
+$('entModalSkip').addEventListener('click', () => { localStorage.setItem('jady.entAsked.' + me.id, '1'); $('entModal').hidden = true; });
 const daysLeft = d => Math.ceil((new Date(d + 'T00:00:00') - new Date(new Date().toDateString())) / 86400000);
 function entCountdown() {
   if (!me.ent_date) return '';
@@ -606,7 +702,7 @@ function entCountdown() {
 async function exam() {
   await refreshMe();
   return `${pageHead('ПРОБНЫЙ ЭКЗАМЕН', 'Режим ЕНТ', 'Как на настоящем ЕНТ: 20 вопросов по истории Казахстана, без подсказок и с контролем честности.')}
-  <div class="daily-banner"><div><div class="eyebrow">ДАТА ТВОЕГО ЕНТ</div><h2>${me.ent_date ? esc(new Date(me.ent_date + 'T00:00:00').toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', year: 'numeric' })) : 'Не указана'}</h2>
+  <div class="daily-banner"><div><div class="eyebrow">ДАТА ТВОЕГО ЕНТ</div><h2>${me.ent_date ? esc(new Date(me.ent_date + 'T00:00:00').toLocaleDateString(uiLocale(), { day: 'numeric', month: 'long', year: 'numeric' })) : 'Не указана'}</h2>
     <p class="row wrap"><input type="date" id="entDate" class="date-input" value="${esc(me.ent_date || '')}"><button class="secondary-btn" id="entDateSave">Сохранить</button></p></div>${entCountdown()}</div>
   <section class="builder card"><h3>Перед началом</h3>
     <ul class="rules">
@@ -622,19 +718,30 @@ async function exam() {
 }
 app.addEventListener('click', async e => {
   if (e.target.closest('#entDateSave')) {
-    try { await api('POST', '/api/me/ent-date', { date: $('entDate').value }); toast('Дата ЕНТ сохранена'); route(); } catch (err) { toast(err.message); }
+    try { await api('POST', '/api/me/ent-date', { date: $('entDate').value }); await refreshMe(); toast($('entDate').value ? 'Дата ЕНТ сохранена' : 'Дата ЕНТ убрана'); route(); } catch (err) { toast(err.message); }
   }
   if (!e.target.closest('#examStart')) return;
   const useCam = $('examCam').checked; prefs.examCam = useCam; savePrefs();
+  const problem = examBlocker();
+  if (problem) return toast(problem, 7000);
   // полный экран и камеру браузер разрешает только прямо по нажатию
-  const fs = document.documentElement.requestFullscreen ? document.documentElement.requestFullscreen().catch(() => null) : Promise.resolve(null);
   const camOk = useCam ? startCamera() : Promise.resolve(false);
-  await Promise.race([fs, new Promise(r => setTimeout(r, 1500))]); // некоторые браузеры не отвечают на запрос
-  if (!document.fullscreenElement) toast('Полный экран не включился — разреши его браузеру', 5000);
-  if (useCam && !(await Promise.race([camOk, new Promise(r => setTimeout(() => r(false), 15000))]))) toast('Камера недоступна — экзамен идёт без неё', 5000);
+  if (!(await enterFullscreen())) {
+    stopCamera();
+    return toast('Без полного экрана экзамен не начнётся. Разреши полный экран или открой сайт в Chrome/Edge на компьютере.', 7000);
+  }
+  if (useCam && !(await Promise.race([camOk, new Promise(r => setTimeout(() => r(false), 20000))]))) toast('Камера недоступна — экзамен идёт без неё', 5000);
   const ok = await startQuiz('exam');
   if (!ok) guardOff();
 });
+// где строгий экзамен невозможен: телефоны и встроенные браузеры мессенджеров не дают полный экран
+function examBlocker() {
+  const ua = navigator.userAgent;
+  if (/Telegram|Instagram|FBAN|FBAV|WhatsApp|; wv\)|Line\//i.test(ua) || window.TelegramWebview)
+    return 'Ты открыл сайт во встроенном браузере мессенджера — там нет полного экрана. Открой ссылку в Chrome, Edge или Firefox.';
+  if (!document.fullscreenEnabled) return 'Этот браузер не поддерживает полный экран. Режим ЕНТ работает в Chrome, Edge или Firefox на компьютере.';
+  return '';
+}
 function examResult(r) {
   const annulled = r.status === 'abandoned' && r.violations >= 3;
   const pct = Math.round(r.correct / Math.max(1, r.total) * 100);
@@ -659,7 +766,7 @@ async function eras() {
   return `${pageHead('ПУТЕШЕСТВИЕ ВО ВРЕМЕНИ', 'Исторические эпохи', 'Изучай историю Казахстана шаг за шагом.')}
   <div class="daily-banner"><div><div class="eyebrow">ТВОЙ МАРШРУТ ОБУЧЕНИЯ</div><h2>От древних племён до современности</h2><p>Выбирай государство, чтобы увидеть ключевые события и правителей.</p></div><div class="daily-number">${String(eraCache.length).padStart(2, '0')}<small>ГОСУДАРСТВ</small></div></div>
   <div class="chip-row">${ERA_GROUPS.map(([k, l]) => `<button class="chip ${k === eraFilter ? 'on' : ''}" data-era-g="${k}">${l}</button>`).join('')}</div>
-  <div class="era-grid">${list.map(e => `<a class="era-card card" href="#era/${esc(e.id)}"><div class="era-art ${ERA_ART[e.group] || 'empire'}"><span>${String(e.n).padStart(2, '0')} · ${esc(e.date_label)}</span></div><div class="era-info"><h3>${esc(e.name)}</h3><p>${esc(e.name_kk)}${e.capitals?.length ? ' · столица: ' + esc(e.capitals.join(', ')) : ''}</p><small>${e.events} ${plural(e.events, 'событие', 'события', 'событий')} · ${e.rulers} ${plural(e.rulers, 'правитель', 'правителя', 'правителей')} &nbsp; →</small></div></a>`).join('')}</div>`;
+  <div class="era-grid">${list.map(e => `<a class="era-card card" href="#era/${esc(e.id)}"><div class="era-art ${ERA_ART[e.group] || 'empire'}"><span>${String(e.n).padStart(2, '0')} · ${esc(e.date_label)}</span></div><div class="era-info"><h3 data-raw>${esc(e.name)}</h3><p><span data-raw>${esc(e.name_kk)}</span>${e.capitals?.length ? ' · столица: <span data-raw>' + esc(e.capitals.join(', ')) + '</span>' : ''}</p><small>${e.events} ${plural(e.events, 'событие', 'события', 'событий')} · ${e.rulers} ${plural(e.rulers, 'правитель', 'правителя', 'правителей')} &nbsp; →</small></div></a>`).join('')}</div>`;
 }
 app.addEventListener('click', e => { const c = e.target.closest('[data-era-g]'); if (c) { eraFilter = c.dataset.eraG; route(); } });
 
@@ -668,39 +775,95 @@ async function era(id) {
   return `<a class="text-link" href="#eras">← Все эпохи</a>
   ${pageHead(esc(e.date_label), esc(e.name), [esc(e.name_kk), e.capitals?.length ? 'столица: ' + esc(e.capitals.join(', ')) : ''].filter(Boolean).join(' · '), '<a href="#tests" class="primary-btn">Проверить себя →</a>')}
   <div class="columns">
-    <section class="card card-pad"><div class="card-title"><h3>События</h3><small>${e.events.length}</small></div><div class="timeline">${e.events.length ? e.events.map(x => `<div><div class="date">${esc(x.date_label)}${x.ent100 ? ' · ЕНТ-100' : ''}</div><b>${esc(x.title)}</b><small>${esc(x.text)}</small></div>`).join('') : '<div class="empty">Отдельных событий в наборе нет.</div>'}</div></section>
-    <section class="card card-pad"><div class="card-title"><h3>Правители</h3><small>${e.rulers.length}</small></div>${e.rulers.length ? e.rulers.map(r => `<div class="leader-row"><span class="leader-rank">♔</span><span class="leader-avatar">${initial(r.person)}</span><span class="leader-name">${esc(r.person)}<small>${esc(r.title)}</small></span><span class="leader-score">${esc(r.date_label)}</span></div>`).join('') : '<div class="empty">Правители в наборе не указаны.</div>'}</section>
+    <section class="card card-pad"><div class="card-title"><h3>События</h3><small>${e.events.length}</small></div><div class="timeline">${e.events.length ? e.events.map(x => `<div><div class="date"><span data-raw>${esc(x.date_label)}</span>${x.ent100 ? ' · ЕНТ-100' : ''}</div><b data-raw>${esc(x.title)}</b><small data-raw>${esc(x.text)}</small></div>`).join('') : '<div class="empty">Отдельных событий в наборе нет.</div>'}</div></section>
+    <section class="card card-pad"><div class="card-title"><h3>Правители</h3><small>${e.rulers.length}</small></div>${e.rulers.length ? e.rulers.map(r => `<div class="leader-row"><span class="leader-rank">♔</span><span class="leader-avatar">${initial(r.person)}</span><span class="leader-name" data-raw>${esc(r.person)}<small>${esc(r.title)}</small></span><span class="leader-score" data-raw>${esc(r.date_label)}</span></div>`).join('') : '<div class="empty">Правители в наборе не указаны.</div>'}</section>
   </div>`;
 }
 
-/* ---------- карта ---------- */
-let bigMap = null, mapEvents = null, mapLayer = null, mapFilter = 'all';
-const yearGroup = y => y < 500 ? 'ancient' : y < 1465 ? 'medieval' : y < 1850 ? 'khanate' : 'modern';
-const GROUP_COLOR = { ancient: '#a1894f', medieval: '#c6a75c', khanate: '#829078', modern: '#7a6b8c' };
+/* ---------- историческая карта ----------
+   Подложка — рельеф без современных границ (Esri World Physical). Поверх — приблизительные
+   территории государств выбранного периода и события этого времени. */
+let bigMap = null, mapEvents = null, periods = null, mapPeriod = 'khanate', mapShowEvents = true, terrLayer = null, evLayer = null;
+const RELIEF = ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Physical_Map/MapServer/tile/{z}/{y}/{x}', { maxNativeZoom: 8, maxZoom: 10, minZoom: 3, attribution: 'Рельеф © Esri, US NPS · границы приблизительные' }];
 async function map() {
-  if (!mapEvents) mapEvents = await api('GET', '/api/map/events');
+  if (!periods) [periods, mapEvents] = await Promise.all([fetch('/geo/periods.json').then(r => r.json()), api('GET', '/api/map/events')]);
+  const p = periods.find(x => x.id === mapPeriod) || periods[0];
   setTimeout(drawMap, 0);
-  return `${pageHead('ИССЛЕДОВАНИЕ', 'Историческая карта', 'События истории Казахстана на карте. Нажми на точку, чтобы прочитать.', '<span class="date-chip" id="mapCount"></span>')}
-  <div class="chip-row">${ERA_GROUPS.map(([k, l]) => `<button class="chip ${k === mapFilter ? 'on' : ''}" data-map-g="${k}">${l}</button>`).join('')}</div>
-  <div id="map-root" class="bigmap"></div><p class="demo-caption">Крупные точки — события из списка ЕНТ-100.</p>`;
+  return `${pageHead('ИССЛЕДОВАНИЕ', 'Историческая карта', 'Выбери эпоху — увидишь государства того времени. Карту можно приближать и двигать, нажми на территорию или точку.')}
+  <div class="timeline-bar">${periods.map(x => `<button class="era-step ${x.id === p.id ? 'on' : ''}" data-period="${x.id}"><b data-raw>${esc(x.name)}</b><small data-raw>${esc(x.years)}</small></button>`).join('')}</div>
+  <div class="map-layout">
+    <div id="map-root" class="bigmap tall"></div>
+    <aside class="card card-pad map-side"><div class="eyebrow" data-raw>${esc(p.years)}</div><h3 class="map-title" data-raw>${esc(p.name)}</h3><p class="small" style="line-height:1.65" data-raw>${esc(p.text)}</p>
+      <div class="legend">${p.states.map((st, i) => `<button class="legend-row" data-state="${i}"><i style="background:${st.color}"></i><span><b data-raw>${esc(st.name)}</b><small><span data-raw>${esc(st.years)}</span>${st.capital ? ' · столица: <span data-raw>' + esc(st.capital[0]) + '</span>' : ''}</small></span></button>`).join('')}</div>
+      <label class="check"><input type="checkbox" id="mapEv" ${mapShowEvents ? 'checked' : ''}> События этого времени (<span id="mapEvN">0</span>)</label>
+      <div class="row wrap" style="margin-top:12px"><button class="secondary-btn" data-period-step="-1">← Раньше</button><button class="secondary-btn" data-period-step="1">Позже →</button></div>
+    </aside>
+  </div>
+  <p class="demo-caption">Границы показаны схематично: у кочевых государств не было чётких рубежей, а данные историков расходятся.</p>`;
 }
 function drawMap() {
   if (bigMap) { bigMap.remove(); bigMap = null; }
   if (!$('map-root')) return;
-  bigMap = L.map('map-root', { worldCopyJump: true }).setView([48, 67], 4);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 12, referrerPolicy: 'strict-origin-when-cross-origin', attribution: '© OpenStreetMap' }).addTo(bigMap);
-  const list = mapEvents.filter(e => mapFilter === 'all' || yearGroup(e.start) === mapFilter);
-  mapLayer = L.layerGroup(list.map(e => L.circleMarker([e.lat, e.lng], { radius: e.ent100 ? 8 : 6, color: GROUP_COLOR[yearGroup(e.start)], fillOpacity: .75, weight: 2 })
-    .bindPopup(`<b>${esc(e.title)}</b><br><span style="color:#a1894f">${esc(e.date_label)}</span><br>${esc(e.place)}<br><small>${esc(e.text)}</small>`))).addTo(bigMap);
-  $('mapCount').textContent = `${list.length} ${plural(list.length, 'событие', 'события', 'событий')}`;
+  const p = periods.find(x => x.id === mapPeriod) || periods[0];
+  bigMap = L.map('map-root', { worldCopyJump: true, zoomSnap: 0.5 }).setView(p.center, p.zoom);
+  L.tileLayer(...RELIEF).addTo(bigMap);
+  terrLayer = L.featureGroup(p.states.map((st, i) => {
+    const poly = L.polygon(st.poly, { color: st.color, weight: 2, fillColor: st.color, fillOpacity: .28, dashArray: '5 4' })
+      .bindPopup(`<b>${esc(st.name)}</b><br><span style="color:#a1894f">${esc(st.years)}</span>${st.capital ? `<br>Столица: ${esc(st.capital[0])}` : ''}<br><small>${esc(st.info)}</small>`)
+      .bindTooltip(esc(st.name), { permanent: true, direction: 'center', className: 'terr-label' });
+    poly.on('mouseover', () => poly.setStyle({ fillOpacity: .45 })).on('mouseout', () => poly.setStyle({ fillOpacity: .28 }));
+    poly._idx = i;
+    const parts = [poly];
+    if (st.capital) parts.push(L.circleMarker([st.capital[1], st.capital[2]], { radius: 5, color: '#282922', weight: 2, fillColor: '#fffefa', fillOpacity: 1 }).bindTooltip('★ ' + esc(st.capital[0]), { direction: 'top' }));
+    return L.featureGroup(parts);
+  })).addTo(bigMap);
+  bigMap.fitBounds(terrLayer.getBounds().pad(.08), { maxZoom: 6 });
+  const list = mapEvents.filter(e => e.start >= p.from && e.start < p.to);
+  $('mapEvN').textContent = list.length;
+  evLayer = L.layerGroup(list.map(e => L.circleMarker([e.lat, e.lng], { radius: e.ent100 ? 7 : 5, color: '#282922', weight: 1.5, fillColor: '#c6a75c', fillOpacity: .95 })
+    .bindPopup(`<b>${esc(e.title)}</b><br><span style="color:#a1894f">${esc(e.date_label)}</span><br>${esc(e.place)}<br><small>${esc(e.text)}</small>`)));
+  if (mapShowEvents) evLayer.addTo(bigMap);
 }
-app.addEventListener('click', e => { const c = e.target.closest('[data-map-g]'); if (c) { mapFilter = c.dataset.mapG; route(); } });
+app.addEventListener('click', e => {
+  const b = e.target.closest('[data-period]');
+  if (b) { mapPeriod = b.dataset.period; return route(); }
+  const st = e.target.closest('[data-period-step]');
+  if (st) { const i = periods.findIndex(x => x.id === mapPeriod) + +st.dataset.periodStep; if (periods[i]) { mapPeriod = periods[i].id; route(); } return; }
+  const lg = e.target.closest('[data-state]');
+  if (lg && terrLayer) { const g = terrLayer.getLayers()[+lg.dataset.state]; bigMap.fitBounds(g.getBounds().pad(.1)); g.getLayers()[0].openPopup(); }
+});
+app.addEventListener('change', e => { if (e.target.id === 'mapEv' && bigMap) { mapShowEvents = e.target.checked; mapShowEvents ? evLayer.addTo(bigMap) : evLayer.remove(); } });
+
+/* ---------- лекции ---------- */
+let lectures = null;
+const lectImg = (l, i) => l.photos && l.photos[i] ? `<figure class="lect-photo"><img src="/img/lectures/${esc(l.photos[i].file)}" alt="${esc(l.photos[i].caption || l.title)}" loading="lazy"><figcaption data-raw>${esc(l.photos[i].caption || '')}</figcaption></figure>` : '';
+async function lecturesPage(id) {
+  if (!lectures) lectures = await fetch('/lectures.json').then(r => r.json());
+  const l = id && lectures.find(x => x.id === id);
+  if (!l) return `${pageHead('ЛЕКЦИИ', 'Лекции по истории Казахстана', 'Коротко о главном по каждой эпохе: даты, личности, термины — всё, что спрашивают на ЕНТ.')}
+  ${uiLang !== 'ru' ? '<div class="note">Тексты лекций — на русском языке.</div>' : ''}
+  <div class="lect-grid">${lectures.map((x, i) => `<a class="lect-card card" href="#lectures/${esc(x.id)}">${x.photos?.length ? `<img src="/img/lectures/${esc(x.photos[0].file)}" alt="" loading="lazy">` : `<div class="lect-num">${String(i + 1).padStart(2, '0')}</div>`}<div class="lect-body"><small data-raw>${esc(x.years)}</small><h3 data-raw>${esc(x.title)}</h3><p data-raw>${esc(x.intro)}</p><span class="tiny muted">Лекция ${i + 1} · ${Math.max(3, Math.round(JSON.stringify(x).length / 1400))} мин чтения</span></div></a>`).join('')}</div>`;
+  const i = lectures.indexOf(l), next = lectures[i + 1];
+  return `<a class="text-link" href="#lectures">← Все лекции</a>
+  ${pageHead(`<span data-raw>${esc(l.years)}</span>`, `<span data-raw>${esc(l.title)}</span>`, `<span data-raw>${esc(l.intro)}</span>`)}
+  <div class="lect-layout">
+    <article class="card card-pad lect-text" data-raw>${lectImg(l, 0)}${l.sections.map((x, k) => `<h3>${esc(x.h)}</h3><p>${esc(x.t)}</p>${k === 1 ? lectImg(l, 1) : ''}`).join('')}${(l.photos || []).slice(2).map((_, k) => lectImg(l, k + 2)).join('')}</article>
+    <aside class="lect-side">
+      <section class="card card-pad"><h3>Ключевые даты</h3><div class="timeline">${l.dates.map(d => `<div data-raw><div class="date">${esc(d.d)}</div><small>${esc(d.t)}</small></div>`).join('')}</div></section>
+      <section class="card card-pad"><h3>Личности</h3>${l.people.map(p => `<div class="lect-def" data-raw><b>${esc(p.n)}</b><small>${esc(p.t)}</small></div>`).join('')}</section>
+      <section class="card card-pad"><h3>Термины</h3>${l.terms.map(p => `<div class="lect-def" data-raw><b>${esc(p.n)}</b><small>${esc(p.t)}</small></div>`).join('')}</section>
+      <div class="row wrap"><a href="#map" class="secondary-btn" data-lect-map="${esc(l.period)}">Историческая карта</a><a href="#tests" class="primary-btn">Проверить себя →</a></div>
+      ${next ? `<a class="text-link" href="#lectures/${esc(next.id)}">Следующая лекция →</a>` : ''}
+    </aside>
+  </div>`;
+}
+app.addEventListener('click', e => { const m = e.target.closest('[data-lect-map]'); if (m) mapPeriod = m.dataset.lectMap; });
 
 /* ---------- профиль ---------- */
 async function profile() {
   await refreshMe();
   const [st, ach, hist] = await Promise.all([loadStats(), api('GET', '/api/achievements'), api('GET', '/api/quiz/history')]);
-  const since = new Date(me.created_at).toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' });
+  const since = new Date(me.created_at).toLocaleDateString(uiLocale(), { month: 'long', year: 'numeric' });
   const got = ach.filter(a => a.unlocked).length;
   return `${pageHead('ТВОЙ ПУТЬ', 'Профиль', 'Твоя учебная активность и достижения.')}
   <section class="profile-top card"><div class="profile-avatar">${initial(me.username)}</div><div><h2>${esc(me.username)}</h2><p>${me.role === 'admin' ? 'Администратор' : 'Ученик'} · в JADY с ${esc(since)}</p></div><span class="tag">${me.rank.icon} ${esc(me.rank.name).toUpperCase()} · ${num(me.rating)}</span></section>
@@ -729,7 +892,7 @@ function settings() {
     <div class="settings-row"><div><b>Дата ЕНТ</b><small>Обратный отсчёт на главной и в режиме ЕНТ</small></div><span class="row"><input type="date" id="entDate" class="date-input" value="${esc(me.ent_date || '')}"><button class="secondary-btn" id="entDateSave">OK</button></span></div>
     <div class="settings-row"><div><b>Показывать таймер</b><small>Обратный отсчёт во время вопроса</small></div>${sw('timer')}</div>
     <div class="settings-row"><div><b>Звук ответа</b><small>Короткий сигнал: верно или нет</small></div>${sw('sound')}</div>
-    <div class="settings-row"><div><b>Язык интерфейса</b><small>Русский</small></div><span class="setting-value">Русский</span></div>
+    <div class="settings-row"><div><b>Язык интерфейса</b><small>Меню, кнопки и подсказки сайта</small></div><div class="seg" data-seg="ui" data-raw>${UI_LANGS.map(([v, l]) => `<button type="button" data-v="${v}" class="${v === uiLang ? 'on' : ''}">${l}</button>`).join('')}</div></div>
   </section>
   <div class="demo-caption">Настройки сохраняются в этом браузере.</div>`;
 }
@@ -743,7 +906,7 @@ app.addEventListener('click', async e => {
 const routes = {
   home: ['Главная', home], tests: ['Тесты', tests], quiz: ['Тест', quiz], result: ['Итоги', result],
   competition: ['Соревнования', competition], eras: ['Исторические эпохи', eras], era: ['Эпоха', era],
-  map: ['Историческая карта', map], exam: ['Режим ЕНТ', exam], duel: ['Дуэль', duel], tournament: ['Турнир дня', tournament], profile: ['Профиль', profile], settings: ['Настройки', settings],
+  map: ['Историческая карта', map], lectures: ['Лекции', lecturesPage], exam: ['Режим ЕНТ', exam], duel: ['Дуэль', duel], tournament: ['Турнир дня', tournament], profile: ['Профиль', profile], settings: ['Настройки', settings],
 };
 const navOf = { quiz: 'tests', result: 'tests', era: 'eras', duel: 'competition', tournament: 'competition' };
 let routeSeq = 0;

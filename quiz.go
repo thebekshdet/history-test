@@ -197,6 +197,23 @@ func quizQuestion(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"finished": true, "timed_out": timedOut})
 		return
 	}
+	if w8, err := duelGate(ctx, tx, q); err != nil {
+		serverError(w, err)
+		return
+	} else if w8 != nil {
+		if err := tx.Commit(ctx); err != nil {
+			serverError(w, err)
+			return
+		}
+		w8["timed_out"] = timedOut
+		writeJSON(w, http.StatusOK, w8)
+		return
+	} else if q.Mode == "duel" {
+		if q, err = lockQuiz(ctx, tx, q.ID, u.ID); err != nil { // общий старт раунда мог поменять sent_at
+			serverError(w, err)
+			return
+		}
+	}
 	elapsed := 0
 	if q.ElapsedMs == nil {
 		if _, err := tx.Exec(ctx, `UPDATE quizzes SET sent_at = now() WHERE id = $1`, q.ID); err != nil {

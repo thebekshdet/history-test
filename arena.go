@@ -304,7 +304,7 @@ func duelFind(w http.ResponseWriter, r *http.Request) {
 
 	// соперник в очереди
 	opp, err := scanDuel(tx.QueryRow(ctx, `SELECT `+duelCols+` FROM duels
-		WHERE status = 'waiting' AND p1 <> $1 ORDER BY created_at LIMIT 1 FOR UPDATE`, u.ID))
+		WHERE status = 'waiting' AND p1 <> $1 AND lang1 = $2 ORDER BY created_at LIMIT 1 FOR UPDATE`, u.ID, lang))
 	if errors.Is(err, pgx.ErrNoRows) {
 		id := newQuizID()
 		if _, err := tx.Exec(ctx, `INSERT INTO duels (id, p1, lang1) VALUES ($1, $2, $3)`, id, u.ID, lang); err != nil {
@@ -322,15 +322,15 @@ func duelFind(w http.ResponseWriter, r *http.Request) {
 		serverError(w, err)
 		return
 	}
-	// одинаковые вопросы обоим: сложность растёт A→D, как в ранговом
-	ids := idsOf(ladder(rankedLevels))
+	// одинаковые вопросы обоим: тот же язык, тот же порядок вариантов, сложность A→D
+	qs := questionsFromIDs(idsOf(ladder(rankedLevels)), lang)
 	ref := opp.ID
-	q1, err := insertQuiz(ctx, tx, opp.P1, "duel", opp.Lang1, &ref, questionsFromIDs(ids, opp.Lang1), nil)
+	q1, err := insertQuiz(ctx, tx, opp.P1, "duel", lang, &ref, qs, nil)
 	if err != nil {
 		serverError(w, err)
 		return
 	}
-	q2, err := insertQuiz(ctx, tx, u.ID, "duel", lang, &ref, questionsFromIDs(ids, lang), nil)
+	q2, err := insertQuiz(ctx, tx, u.ID, "duel", lang, &ref, qs, nil)
 	if err != nil {
 		serverError(w, err)
 		return
@@ -789,4 +789,60 @@ func quizReviewLocked(ctx context.Context, q *quizRow) string {
 		}
 	}
 	return ""
+}
+
+// duelGate синхронизирует раунды дуэли: вопрос №i открывается обоим одновременно
+// и с общим таймером; следующий — когда оба ответили или у соперника вышло время.
+// Возвращает ответ «ждём соперника» или nil, если вопрос можно выдавать.
+func duelGate(ctx context.Context, tx pgx.Tx, q *quizRow) (map[string]any, error) {
+	if q.Mode != "duel" || q.Ref == nil {
+		return nil, nil
+	}
+	var q1, q2 *string
+	if err := tx.QueryRow(ctx, `SELECT q1, q2 FROM duels WHERE id = $1`, *q.Ref).Scan(&q1, &q2); err != nil || q1 == nil || q2 == nil {
+		return nil, nil
+	}
+	oppID := *q1
+	if oppID == q.ID {
+		oppID = *q2
+	}
+	wait := func(answered int) map[string]any {
+		return map[string]any{"finished": false, "waiting": true, "opponent_answered": answered, "score": q.Score, "streak": q.Streak, "index": q.Current}
+	}
+	lockOpp := func() (*quizRow, error) {
+		// SKIP LOCKED: если соперник прямо сейчас отвечает, не ждём его блокировку (и не ловим взаимоблокировку)
+		return scanQuiz(tx.QueryRow(ctx, `SELECT `+quizCols+` FROM quizzes WHERE id = $1 FOR UPDATE SKIP LOCKED`, oppID))
+	}
+	opp, err := lockOpp()
+	if errors.Is(err, pgx.ErrNoRows) {
+		return wait(-1), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	// соперник ушёл или думает дольше лимита — засчитываем ему просрочку, чтобы игра шла дальше
+	for opp.Status == "active" && opp.Current < q.Current && opp.ElapsedMs != nil &&
+		*opp.ElapsedMs > opp.Questions[opp.Current].Limit*1000+graceMs {
+		if _, err := applyAnswer(ctx, tx, opp, answerIn{Index: opp.Current}, *opp.ElapsedMs); err != nil {
+			return nil, err
+		}
+		if opp, err = lockOpp(); err != nil {
+			return nil, err
+		}
+	}
+	if opp.Status != "active" || opp.Current > q.Current {
+		return nil, nil // соперник закончил — доигрываем без ожидания
+	}
+	if opp.Current < q.Current {
+		return wait(opp.Current), nil
+	}
+	// оба на одном вопросе: общий старт раунда
+	if q.ElapsedMs == nil {
+		if opp.ElapsedMs != nil {
+			_, err = tx.Exec(ctx, `UPDATE quizzes SET sent_at = (SELECT sent_at FROM quizzes WHERE id = $2) WHERE id = $1`, q.ID, oppID)
+		} else {
+			_, err = tx.Exec(ctx, `UPDATE quizzes SET sent_at = now() WHERE id = ANY($1)`, []string{q.ID, oppID})
+		}
+	}
+	return nil, err
 }

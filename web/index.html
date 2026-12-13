@@ -42,6 +42,7 @@
       <div class="nav-label explore-label">ИССЛЕДОВАНИЕ</div>
       <nav class="main-nav" aria-label="Исследование">
         <a href="#map" data-route="map"><span class="icon">⌖</span>Историческая карта</a>
+        <a href="#lectures" data-route="lectures"><span class="icon">❡</span>Лекции</a>
       </nav>
       <div class="sidebar-bottom">
         <a href="#profile" data-route="profile"><span class="avatar-mini" id="sideAvatar">?</span><span class="user-mini"><b id="sideName"></b><small id="sideRank"></small></span><span class="more">···</span></a>
@@ -68,10 +69,12 @@
   </div>
   <div class="toast" id="toast" role="status"></div>
   <!-- режим ЕНТ: блокировка при выходе из полного экрана и окошко камеры (видео не покидает браузер) -->
-  <div class="exam-lock" id="examLock" hidden><div class="exam-lock-card card"><div class="placeholder-icon">⛶</div><h2>Вернись в полноэкранный режим</h2><p>Выход из полного экрана засчитан как нарушение. Три нарушения — экзамен аннулирован.</p><button class="primary-btn" id="examLockBtn">Вернуться к экзамену</button></div></div>
+  <div class="exam-lock" id="examLock" hidden><div class="exam-lock-card card"><div class="placeholder-icon">⛶</div><h2 id="examLockTitle">Вернись в полноэкранный режим</h2><p id="examLockText">Выход из полного экрана засчитан как нарушение.</p><p class="small">Три нарушения — экзамен аннулирован.</p><button class="primary-btn" id="examLockBtn">Вернуться к экзамену</button></div></div>
+  <div class="exam-lock" id="entModal" hidden><div class="exam-lock-card card"><div class="placeholder-icon">✎</div><h2>Когда у тебя ЕНТ?</h2><p>Покажем обратный отсчёт и поможем распределить подготовку. Дату можно поменять на главной.</p><input type="date" id="entModalDate" class="date-input wide-date"><div class="row" style="justify-content:center;margin-top:14px"><button class="primary-btn" id="entModalSave">Сохранить</button><button class="secondary-btn" id="entModalSkip">Пока не знаю</button></div></div></div>
   <div class="cam-box" id="camBox" hidden><video id="camVideo" muted playsinline></video><div class="cam-status" id="camStatus"></div></div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="i18n.js"></script>
   <script src="jady.js"></script>
 </body>
 </html>
