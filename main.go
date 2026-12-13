@@ -33,6 +33,7 @@ const defaultDBURL = "postgres://postgres:postgres@localhost:5432/history"
 var db *pgxpool.Pool
 
 func main() {
+	fetchDataIfMissing("data")
 	loadData("data")
 
 	dbURL := envOr("DATABASE_URL", defaultDBURL)
@@ -86,6 +87,7 @@ func routes(adminPath string) http.Handler {
 	mux.HandleFunc("GET /api/quiz/history", requireUser(quizHistory))
 
 	// рейтинг, достижения, лидеры
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) })
 	mux.HandleFunc("GET /api/ranks", ranksList)
 	mux.HandleFunc("GET /api/achievements", optionalUser(achievementsList))
 	mux.HandleFunc("GET /api/leaderboard", optionalUser(leaderboard))

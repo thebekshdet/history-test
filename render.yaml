@@ -1,0 +1,21 @@
+# Render Blueprint: сервер на Go. База — Neon, её адрес задаётся в DATABASE_URL.
+services:
+  - type: web
+    name: history-arena
+    runtime: go
+    plan: free
+    region: frankfurt
+    buildCommand: go build -o app .
+    startCommand: ./app
+    healthCheckPath: /healthz
+    envVars:
+      - key: DATABASE_URL     # строка подключения из Neon (с sslmode=require)
+        sync: false
+      - key: DATA_URL         # набор данных не лежит в GitHub: сервер скачает его при старте
+        value: https://camp.aqlacademy.kz/hackathon/history-data.zip
+      - key: ADMIN_USER
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: ADMIN_PATH
+        sync: false
